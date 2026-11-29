@@ -1226,45 +1226,48 @@ function viewHome() {
   var needMe = open.filter(function (c) { return !Store.isResponding(c, me.id); });
   var backup = open.filter(function (c) { return c.backupNeeded; });
   if (me.role === "member") return viewHomeMember(me, mine, needMe, backup);
-  var h = "<h1>What needs my attention</h1>";
-  h += '<p class="muted">Signed in as <strong>' + esc(me.name) + "</strong> (" + roleLabel(me.role) + (me.inventoryManager ? " + inventory manager" : "") + ").</p>";
-  var uncovered = open.filter(function (c) { return !c.responders.length; }).length;
+  return viewHomeStaff(me, open, mine, backup);
+}
+// Dispatcher / coordinator / super-admin Home (2026-11-29, user's
+// yes): a short summary like the member Home, not a second Calls list.
+// Counts on top, then only what needs a person: backup, calls with no
+// one on them, drafts to put out, and the user's own calls and
+// requests, as one-line rows capped at 3 with "View all" to Calls.
+var STAFF_HOME_MAX = 3;
+function viewHomeStaff(me, open, mine, backup) {
+  var uncovered = open.filter(function (c) { return !c.responders.length; });
+  var drafts = Store.can("create-call") ? Store.state.calls.filter(function (c) { return c.status === "draft"; }) : [];
   var pendReq = Store.can("approve-hidden") ? Store.state.hiddenRequests.filter(function (r) { return r.status === "pending"; }).length : 0;
-  h += '<div class="stats"><div class="stat"><span class="stat-n">' + open.length + '</span><span class="stat-l">Open</span></div>' +
-    '<div class="stat' + (uncovered ? " warn-stat" : "") + '"><span class="stat-n">' + uncovered + '</span><span class="stat-l">No one yet</span></div>' +
+  var myReqs = Store.state.hiddenRequests.filter(function (r) { return r.requesterId === me.id; });
+  var h = '<div class="home-compact home-staff"><h1>What needs my attention</h1>';
+  h += '<div class="stats"><button type="button" class="stat stat-link" data-action="tab" data-tab="calls"><span class="stat-n">' + open.length + '</span><span class="stat-l">Open</span></button>' +
+    '<div class="stat' + (uncovered.length ? " warn-stat" : "") + '"><span class="stat-n">' + uncovered.length + '</span><span class="stat-l">No one yet</span></div>' +
     '<div class="stat' + (backup.length ? " warn-stat" : "") + '"><span class="stat-n">' + backup.length + '</span><span class="stat-l">Backup</span></div>' +
     (Store.can("approve-hidden") ? '<button type="button" class="stat stat-link" data-action="tab" data-tab="requests"><span class="stat-n">' + pendReq + '</span><span class="stat-l">Requests</span></button>' : "") +
     "</div>";
-  if (backup.length) h += '<div class="attention"><strong>Backup needed:</strong> ' + backup.map(function (c) { return esc(c.incident) + " — " + esc(c.nature); }).join("; ") + "</div>";
-  if (mine.length) h += "<h2>My calls right now</h2>" + mine.map(callCard).join("");
-  else if (Store.can("respond")) h += '<p class="empty">You are not responding to any call right now.</p>';
-  // My privacy requests (item 4b): the signed-in member's own
-  // hidden-data requests, with status and a link back to each call —
-  // so a request is still visible after its toast fades.
-  var myReqs = Store.state.hiddenRequests.filter(function (r) { return r.requesterId === me.id; });
-  if (myReqs.length) {
-    h += "<h2>My privacy requests</h2>" + myReqs.map(function (r) {
-      var rc = Store.call(r.callId);
-      var st;
-      if (r.status === "pending") st = "Pending dispatcher approval";
-      else if (r.status === "approved") {
-        st = (r.expiresAt && new Date(r.expiresAt).getTime() <= Date.now())
-          ? "Approved — grant expired " + fmtDT(r.expiresAt)
-          : "Approved" + (r.expiresAt ? " until " + fmtDT(r.expiresAt) : " (forever)");
-      } else st = "Denied by a dispatcher";
-      return '<article class="card light item"><h3>' + esc(rc ? rc.incident : r.callId) + (rc ? " — " + esc(rc.nature) : "") + "</h3>" +
-        '<p class="muted">Fields: ' + esc(r.fields.join(", ")) + " · " + esc(st) + "</p>" +
-        (rc ? '<button class="btn small" data-action="open-call" data-id="' + rc.id + '">Open call</button>' : "") + "</article>";
-    }).join("");
-  }
-  if (needMe.length && (me.role === "member" || me.role === "coordinator")) {
-    h += "<h2>Open calls needing a response</h2>" + needMe.map(callCard).join("");
-  } else if (me.role === "dispatcher" || me.role === "coordinator") {
-    h += "<h2>Open calls</h2>" + (open.length ? open.map(callCard).join("") : '<p class="empty">No open calls.</p>');
-  } else if (me.role === "super-admin") {
-    h += "<h2>Open calls</h2>" + (open.length ? open.map(callCard).join("") : '<p class="empty">No open calls.</p>');
-  }
-  return h;
+  var rowOf = function (c) {
+    var meta = [];
+    if (c.urgent) meta.push("URGENT");
+    if (c.backupNeeded) meta.push("BACKUP");
+    if (!meta.length) meta.push(whenText(c.createdAt));
+    return homeRow(c, meta.join(" · "), c.urgent ? "urgent" : (c.backupNeeded ? "backup" : ""));
+  };
+  var section = function (title, list, row) {
+    if (!list.length) return "";
+    return homeHead(title, list.length, STAFF_HOME_MAX) + list.slice(0, STAFF_HOME_MAX).map(row).join("");
+  };
+  var any = backup.length || uncovered.length || drafts.length || mine.length || myReqs.length;
+  h += section("Backup needed", backup, rowOf);
+  h += section("No one on it yet", uncovered.filter(function (c) { return !c.backupNeeded; }), rowOf);
+  h += section("Drafts to put out", drafts, function (c) { return homeRow(c, "DRAFT", "draft"); });
+  h += section("My calls right now", mine, function (c) {
+    var r = c.responders.find(function (x) { return x.userId === me.id; });
+    return homeRow(c, r ? "ETA " + r.eta : "", "");
+  });
+  h += section("My privacy requests", myReqs, homeReqRow);
+  if (!any) h += '<p class="empty">' + (open.length ? "Every open call has someone on it." : "No open calls.") + "</p>";
+  h += '<button type="button" class="btn secondary btn-block home-all" data-action="tab" data-tab="calls">See all calls</button>';
+  return h + "</div>";
 }
 
 function viewCalls() {

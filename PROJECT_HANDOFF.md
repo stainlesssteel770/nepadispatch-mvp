@@ -46,7 +46,7 @@ Fix 8 — footer spacing (UI/UX test v2, Finding 9, sev 1; owner-approved 2026-1
 
 Polish pass 2 (review + redesign, 2026-11-25): full review, broken/rough flows fixed, and a cleaner mobile-first look on top of the existing layout. Card colour meanings, labels and every settled owner decision unchanged. MERGED to main 2026-11-25 (PR #1, commit 96f46ae) and live-verified; `?v=20261125-polish`, 292/292 smoke checks; also adds on-scene status and Calls search. See "Polish pass 2 — 2026-11-25" below.
 
-New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261129-newlook`, 300/300 smoke checks. See "New look — 2026-11-29" below.
+New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261129-equip`, 314/314 smoke checks. See "New look — 2026-11-29" and "Equipment picker + staff Home — 2026-11-29" below.
 
 ## Architecture
 
@@ -202,6 +202,8 @@ localStorage, with “Reset to fake seed data”, “Clear all my data”
 **Added 2026-11-23 (owner answers to the UI/UX test v2 open questions):** Q1-A — reopening a call restores the backup request too; close-clears-backup is a BUG, not intended (reopen is settled to restore state as it was). To be fixed as its own item (Batch A). Q2-B — the checkmark button label changes from "Correct" to "Close" (checkmark kept); the confirm toast still asks the outcome (Corrected / Not corrected / Cancelled). To be fixed as its own item (Batch A). Q3 — the builder's 390px browser measurements are enough; no real-phone re-check of the Decided log / first-card top / Home height is needed before calling the fixes done.
 
 **Added 2026-11-25 (owner said yes to two new features):** On-scene status — a responder taps "I’m on scene" on the call sheet (undo: "Not on scene yet"); a dispatcher/coordinator can mark or undo any responder. The pill then reads "PA-05 · On scene" (card colours unchanged), the sheet shows "On scene since …", and each change is logged. ETA itself is still not editable. Calls search — one box on the Calls tab matching incident, address, town, nature, vehicle, notes, status/outcome, responder names and unit codes; caller name/number are searchable only for users who can see them, so search never reveals a hidden caller (UI-only, like every rule here).
+
+**Added 2026-11-29 (owner asks):** Equipment goes on a call by its own item number: the call sheet opens a picker to type the number, search, or scan the item's QR code (where the phone's browser supports it), instead of a button per item; each item has a unique number shown on the Equipment page. Dispatcher / coordinator / super-admin Home is a short summary of rows like the member Home; full cards stay on Calls. See "Equipment picker + staff Home — 2026-11-29".
 
 ## What was built
 
@@ -2266,3 +2268,56 @@ controls, member Home on one 390x844 screen, hide-don't-disable.
 ### Asset version
 `20261129-newlook` (sw.js cache name and every `?v=` in index.html).
 
+
+## Equipment picker + staff Home — 2026-11-29 (same branch, PR #2)
+
+Owner asks (2026-11-29): "equipment on a call should open up a picker
+list... scan a QR code or type in an item ID number, and it will
+assign a specific equipment number", and a yes to "trim the
+dispatcher Home to a short summary, like the member one, and leave
+the full cards to Calls".
+
+### Decided
+- Every item has its own number (`tag`, "EQ-101"). Seed items keep
+  their seed number; older saved data and imports are backfilled on
+  load; new items get the next free number from EQ-801. Numbers are
+  unique (edit refuses a duplicate). Item numbers show on the
+  Equipment page, on the call's "Equipment out" list and in loans.
+- On a call, one "Add equipment" button replaces the button per item.
+  The picker (it replaces the sheet's body, one dialog at a time)
+  takes a typed number ("EQ-102", "eq102" or "102"), a name search
+  (one match is enough to add), or a QR scan. It lists at most 8
+  in-stock items, and when searching also says why a matching item is
+  not available (out on another call, on loan, loan-only).
+- QR scanning uses the browser's own BarcodeDetector, no library and
+  no network. Android Chrome has it; iPhone Safari does not, so the
+  Scan button is hidden there and typing the number works the same.
+  The QR code should just hold the item number (e.g. "EQ-102"). The
+  camera stops when an item is added, on Stop, on Back, and whenever
+  the dialog closes.
+- The Equipment page has a search box (number or name).
+- Dispatcher / coordinator / super-admin Home is now a summary like
+  the member Home: counts (Open is a link to Calls), then one-line
+  rows capped at 3 per section for Backup needed, No one on it yet,
+  Drafts to put out, My calls, My privacy requests, and "See all
+  calls". Full cards stay on Calls. The signed-in line is gone (the
+  header already shows who you are) and so is the separate backup
+  strip (backup calls lead the list).
+
+### Tests — 314/314
+- Updated: 252 (seed has 14 items), "close blocked while equipment
+  out" and 2 (read the close form's own error box: the loan form now
+  shows too, since a loan item is in stock), 15 (pick the test loan
+  item in the loan form), 15c (first Home row, not first card), 20b
+  (offline Home shows its summary), 20b cache `20261129-equip`.
+- New section 34 (9 checks): one Add equipment button; picker focus
+  and cap; search narrows; busy item says where it is; exact number
+  adds that item; number without "EQ-"; Scan button only with
+  BarcodeDetector; Equipment page numbers and search; unique numbers
+  and next free number.
+- New section 35 (5 checks): staff Home is rows not cards and fits one
+  screen; uncovered calls are rows; a row opens the sheet; See all
+  calls goes to Calls; a backup call leads the coordinator Home.
+
+### Asset version
+`20261129-equip` (sw.js cache name and every `?v=` in index.html).

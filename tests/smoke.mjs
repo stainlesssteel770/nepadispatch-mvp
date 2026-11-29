@@ -761,8 +761,8 @@ await setRole("u-disp");
 // (15c) First call card visible within the first screen at 390x844
 await goTab("home");
 await page.evaluate(() => window.scrollTo(0, 0)); await sleep(200);
-const firstTop = await page.evaluate(() => { const c = document.querySelector(".call-card"); return c ? Math.round(c.getBoundingClientRect().top) : null; });
-check("15c: first call card top is within the first screen (<500px)", firstTop !== null && firstTop < 500, "firstCardTop=" + firstTop);
+const firstTop = await page.evaluate(() => { const c = document.querySelector("#view .home-row, #view .call-card"); return c ? Math.round(c.getBoundingClientRect().top) : null; });
+check("15c: first call row top is within the first screen (<500px)", firstTop !== null && firstTop < 500, "firstCardTop=" + firstTop);
 
 // (15d) Close confirm toast: tap asks first, picking Corrected
 // closes and shows a real Undo button; Undo restores the call
@@ -1663,13 +1663,13 @@ const swOk = await page.evaluate(async () => {
   const keys = await cache.keys();
   return { supported: true, active: !!reg.active, caches: names, entries: keys.map((k) => { const u = new URL(k.url); return (u.pathname.split("/").pop() || "root") + u.search; }) };
 });
-check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261129-newlook"), JSON.stringify(swOk));
-check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261129-newlook", "app.js?v=20261129-newlook", "seed.js?v=20261129-newlook", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
+check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261129-equip"), JSON.stringify(swOk));
+check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261129-equip", "app.js?v=20261129-equip", "seed.js?v=20261129-equip", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
 await page.setOfflineMode(true);
 await page.reload({ waitUntil: "domcontentloaded" });
 await sleep(600);
 const offlineRender = await page.evaluate(() => ({ tabs: document.querySelectorAll("#tabs button").length, view: document.querySelector("#view").innerText }));
-check("20b: app renders offline after reload (shell served from cache)", offlineRender.tabs >= 3 && offlineRender.view.includes("INC-1042"), JSON.stringify({ tabs: offlineRender.tabs, hasInc: offlineRender.view.includes("INC-1042") }));
+check("20b: app renders offline after reload (shell served from cache)", offlineRender.tabs >= 3 && /What needs my attention/.test(offlineRender.view) && /INC-10\d\d/.test(offlineRender.view), JSON.stringify({ tabs: offlineRender.tabs, view: offlineRender.view.slice(0, 160) }));
 await page.setOfflineMode(false);
 await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 await setRole("u-disp");
@@ -2965,6 +2965,30 @@ check("34h: the Equipment page shows every item number and searches by number", 
 const p34i = await page.evaluate(() => ({ dup: DispatchStore.editEquipment("e3", "Tire inflator", "call-only", "EQ-101"), added: DispatchStore.addEquipment("Test cones", "call-only") }));
 const p34iTag = await page.evaluate(() => DispatchStore.state.equipment[DispatchStore.state.equipment.length - 1].tag);
 check("34i: item numbers stay unique, and a new item gets the next free number", !p34i.dup.ok && p34i.added.ok && p34iTag === "EQ-801", JSON.stringify({ p34i, p34iTag }));
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+
+// 35. Staff Home is a short summary (2026-11-29, owner's yes): counts,
+// then one-line rows for what needs a person; full cards stay on Calls.
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+await setRole("u-disp");
+await goTab("home");
+const p35a = await page.evaluate(() => ({ h1: document.querySelector("#view h1").innerText, cards: document.querySelectorAll("#view .call-card").length, rows: document.querySelectorAll("#view .home-row").length, stats: document.querySelectorAll("#view .stats .stat").length, all: !!document.querySelector('#view .home-all[data-tab="calls"]'), doc: document.documentElement.scrollHeight, win: window.innerHeight, heads: [...document.querySelectorAll("#view .home-compact h2")].map((h) => h.innerText) }));
+check("35a: dispatcher Home is a summary: counts and rows, no full call cards, fits one screen", p35a.h1 === "What needs my attention" && p35a.cards === 0 && p35a.rows > 0 && p35a.stats === 4 && p35a.all && p35a.doc <= p35a.win + 2, JSON.stringify(p35a));
+const p35b = await page.evaluate(() => {
+  const want = DispatchStore.state.calls.filter((c) => c.status === "open" && !c.responders.length).map((c) => c.incident);
+  const shown = [...document.querySelectorAll("#view .home-row")].map((r) => (r.innerText.match(/INC-\d+/) || [""])[0]);
+  return { want, shown, ok: want.slice(0, 3).every((i) => shown.includes(i)) };
+});
+check("35b: calls with no one on them show as rows on Home", p35b.ok, JSON.stringify(p35b));
+await page.evaluate(() => { const r = [...document.querySelectorAll("#view .home-row")][0]; r.click(); }); await sleep(300);
+check("35c: tapping a Home row opens that call's sheet", await dlgIsOpen());
+await closeDlg();
+await page.click('#view .home-all'); await sleep(250);
+check("35d: See all calls goes to the Calls tab with full cards", await page.evaluate(() => document.querySelector("#view h1").innerText === "Calls" && document.querySelectorAll("#view .call-card").length > 0));
+await page.evaluate(() => { const c = DispatchStore.state.calls.find((x) => x.status === "open"); c.backupNeeded = true; DispatchStore.save(); });
+await setRole("u-coord"); await goTab("home");
+const p35e = await page.evaluate(() => ({ heads: [...document.querySelectorAll("#view .home-compact h2")].map((h) => h.innerText), cards: document.querySelectorAll("#view .call-card").length }));
+check("35e: a backup call leads the coordinator Home, still as a row", /^Backup needed/.test(p35e.heads[0] || "") && p35e.cards === 0, JSON.stringify(p35e));
 await page.evaluate(() => { DispatchStore.resetToSeed(); });
 
 check("no page errors", errors.length === 0, errors.join(" | ").slice(0, 300));
