@@ -229,6 +229,155 @@ function freshSeed() {
   return s;
 }
 
+// Minimal QR code encoder (byte mode, error correction M, versions
+// 1-6). Enough for item numbers like "EQ-102". No library, no network.
+var QR = (function () {
+  // [total codewords, ec codewords per block, number of blocks] for level M
+  var SPEC = [null, [26, 10, 1], [44, 16, 1], [70, 26, 1], [100, 18, 2], [134, 24, 2], [172, 16, 4]];
+  var ALIGN = [null, [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34]];
+  function gmul(x, y) { var z = 0; for (var i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 0x11d); z ^= ((y >>> i) & 1) * x; } return z & 0xff; }
+  function rsDivisor(deg) {
+    var r = []; for (var i = 0; i < deg - 1; i++) r.push(0); r.push(1);
+    var root = 1;
+    for (i = 0; i < deg; i++) {
+      for (var j = 0; j < r.length; j++) { r[j] = gmul(r[j], root); if (j + 1 < r.length) r[j] ^= r[j + 1]; }
+      root = gmul(root, 2);
+    }
+    return r;
+  }
+  function rsRemainder(data, div) {
+    var r = div.map(function () { return 0; });
+    data.forEach(function (b) {
+      var f = b ^ r.shift(); r.push(0);
+      div.forEach(function (c, i) { r[i] ^= gmul(c, f); });
+    });
+    return r;
+  }
+  function utf8(s) { var out = []; var e = unescape(encodeURIComponent(s)); for (var i = 0; i < e.length; i++) out.push(e.charCodeAt(i)); return out; }
+  function encode(text) {
+    var bytes = utf8(text), ver = 0;
+    for (var v = 1; v < SPEC.length; v++) {
+      var sp = SPEC[v], dataCw = sp[0] - sp[1] * sp[2];
+      if (4 + 8 + bytes.length * 8 <= dataCw * 8) { ver = v; break; }
+    }
+    if (!ver) throw new Error("Text too long for a label QR code");
+    sp = SPEC[ver]; dataCw = sp[0] - sp[1] * sp[2];
+    var bits = [];
+    var put = function (val, len) { for (var i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+    put(4, 4); put(bytes.length, 8); bytes.forEach(function (b) { put(b, 8); });
+    put(0, Math.min(4, dataCw * 8 - bits.length));
+    while (bits.length % 8) bits.push(0);
+    var cw = [];
+    for (var i = 0; i < bits.length; i += 8) { var b = 0; for (var j = 0; j < 8; j++) b = (b << 1) | bits[i + j]; cw.push(b); }
+    for (var pad = 0xec; cw.length < dataCw; pad ^= 0xec ^ 0x11) cw.push(pad);
+    // Split into blocks, add error correction, interleave.
+    var nb = sp[2], eccLen = sp[1], raw = sp[0];
+    var nShort = nb - raw % nb, shortLen = Math.floor(raw / nb);
+    var div = rsDivisor(eccLen), blocks = [], k = 0;
+    for (i = 0; i < nb; i++) {
+      var dat = cw.slice(k, k + shortLen - eccLen + (i < nShort ? 0 : 1)); k += dat.length;
+      var ecc = rsRemainder(dat, div);
+      if (i < nShort) dat.push(0);
+      blocks.push(dat.concat(ecc));
+    }
+    var all = [];
+    for (i = 0; i < blocks[0].length; i++) for (j = 0; j < blocks.length; j++) {
+      if (i !== shortLen - eccLen || j >= nShort) all.push(blocks[j][i]);
+    }
+    // Matrix with function patterns.
+    var size = ver * 4 + 17, mod = [], fn = [];
+    for (i = 0; i < size; i++) { mod.push(new Array(size).fill(false)); fn.push(new Array(size).fill(false)); }
+    var set = function (x, y, d) { mod[y][x] = d; fn[y][x] = true; };
+    for (i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+    var finder = function (cx, cy) {
+      for (var dy = -4; dy <= 4; dy++) for (var dx = -4; dx <= 4; dx++) {
+        var d = Math.max(Math.abs(dx), Math.abs(dy)), x = cx + dx, y = cy + dy;
+        if (x >= 0 && x < size && y >= 0 && y < size) set(x, y, d !== 2 && d !== 4);
+      }
+    };
+    finder(3, 3); finder(size - 4, 3); finder(3, size - 4);
+    var al = ALIGN[ver];
+    for (i = 0; i < al.length; i++) for (j = 0; j < al.length; j++) {
+      if ((i === 0 && j === 0) || (i === 0 && j === al.length - 1) || (i === al.length - 1 && j === 0)) continue;
+      for (var dy = -2; dy <= 2; dy++) for (var dx = -2; dx <= 2; dx++) set(al[i] + dx, al[j] + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+    }
+    var drawFormat = function (mask) {
+      var data = (0 << 3) | mask, rem = data; // level M = 00
+      for (var n = 0; n < 10; n++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+      var f = ((data << 10) | rem) ^ 0x5412, g = function (n) { return ((f >>> n) & 1) !== 0; };
+      for (n = 0; n <= 5; n++) set(8, n, g(n));
+      set(8, 7, g(6)); set(8, 8, g(7)); set(7, 8, g(8));
+      for (n = 9; n < 15; n++) set(14 - n, 8, g(n));
+      for (n = 0; n < 8; n++) set(size - 1 - n, 8, g(n));
+      for (n = 8; n < 15; n++) set(8, size - 15 + n, g(n));
+      set(8, size - 8, true);
+    };
+    drawFormat(0);
+    // Data, in the zigzag order.
+    var bi = 0;
+    for (var right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (var vert = 0; vert < size; vert++) for (j = 0; j < 2; j++) {
+        var x = right - j, up = ((right + 1) & 2) === 0, y = up ? size - 1 - vert : vert;
+        if (!fn[y][x] && bi < all.length * 8) { mod[y][x] = ((all[bi >>> 3] >>> (7 - (bi & 7))) & 1) !== 0; bi++; }
+      }
+    }
+    var MASKS = [
+      function (x, y) { return (x + y) % 2 === 0; }, function (x, y) { return y % 2 === 0; },
+      function (x) { return x % 3 === 0; }, function (x, y) { return (x + y) % 3 === 0; },
+      function (x, y) { return (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0; },
+      function (x, y) { return x * y % 2 + x * y % 3 === 0; },
+      function (x, y) { return (x * y % 2 + x * y % 3) % 2 === 0; },
+      function (x, y) { return ((x + y) % 2 + x * y % 3) % 2 === 0; }
+    ];
+    var applyMask = function (m) {
+      for (var y = 0; y < size; y++) for (var x = 0; x < size; x++) if (!fn[y][x] && MASKS[m](x, y)) mod[y][x] = !mod[y][x];
+    };
+    var penalty = function () {
+      var p = 0, x, y, run, dark = 0;
+      var lines = function (get) {
+        for (var a = 0; a < size; a++) {
+          run = 1;
+          for (var b = 1; b < size; b++) {
+            if (get(a, b) === get(a, b - 1)) { run++; if (run === 5) p += 3; else if (run > 5) p++; } else run = 1;
+          }
+          for (b = 0; b + 6 < size; b++) {
+            var pat = [1, 0, 1, 1, 1, 0, 1].every(function (v, i) { return get(a, b + i) === !!v; });
+            if (!pat) continue;
+            var before = true, after = true;
+            for (var q = 1; q <= 4; q++) { if (b - q >= 0 && get(a, b - q)) before = false; if (b + 6 + q < size && get(a, b + 6 + q)) after = false; }
+            if (before || after) p += 40;
+          }
+        }
+      };
+      lines(function (a, b) { return mod[a][b]; });
+      lines(function (a, b) { return mod[b][a]; });
+      for (y = 0; y < size - 1; y++) for (x = 0; x < size - 1; x++) {
+        var c = mod[y][x];
+        if (c === mod[y][x + 1] && c === mod[y + 1][x] && c === mod[y + 1][x + 1]) p += 3;
+      }
+      for (y = 0; y < size; y++) for (x = 0; x < size; x++) if (mod[y][x]) dark++;
+      p += Math.floor(Math.abs(dark * 20 - size * size * 10) / (size * size)) * 10;
+      return p;
+    };
+    var best = 0, bestP = Infinity;
+    for (var m = 0; m < 8; m++) {
+      applyMask(m); drawFormat(m);
+      var pv = penalty(); if (pv < bestP) { bestP = pv; best = m; }
+      applyMask(m);
+    }
+    applyMask(best); drawFormat(best);
+    return { size: size, modules: mod, version: ver };
+  }
+  // SVG with a 4-module quiet zone; dark modules as one path.
+  function svg(text, label) {
+    var q = encode(text), n = q.size + 8, d = "";
+    for (var y = 0; y < q.size; y++) for (var x = 0; x < q.size; x++) if (q.modules[y][x]) d += "M" + (x + 4) + " " + (y + 4) + "h1v1h-1z";
+    return '<svg class="qr" viewBox="0 0 ' + n + " " + n + '" role="img" aria-label="' + (label || "QR code") + '" shape-rendering="crispEdges"><rect width="' + n + '" height="' + n + '" fill="#fff"/><path d="' + d + '" fill="#000"/></svg>';
+  }
+  return { encode: encode, svg: svg };
+})();
+
 /* ---------------- Store ---------------- */
 // Unit codes for the known seed members (seed.js). Used by the
 // load-time migration for stored state saved before the unit field
@@ -267,6 +416,46 @@ function backfillEquipTags(state) {
 }
 // "eq-101", "EQ 101", "101" and the item id all find EQ-101.
 function normCode(s) { return String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); }
+// Phone digits only, for matching repeat and flagged callers.
+function phoneKey(p) { return String(p || "").replace(/\D/g, ""); }
+// Call timeline (2026-11-29): each call keeps its own list of events
+// ({at, by, text}). Calls saved before this get a timeline rebuilt
+// from what the record already shows (created, responders, on scene,
+// closed), so nothing starts blank.
+function deriveCallEvents(c) {
+  var ev = [];
+  if (c.createdAt) ev.push({ at: c.createdAt, by: null, text: c.status === "draft" ? "Saved as a draft" : "Call put out" + (c.urgent ? " as urgent" : "") });
+  (c.responders || []).forEach(function (r) {
+    var u = (Store.state && Store.user(r.userId)) || null, n = u ? u.name : "A member";
+    if (r.at) ev.push({ at: r.at, by: null, text: r.eta === "—" ? n + " added to the call" : n + " responded, ETA " + r.eta });
+    if (r.onSceneAt) ev.push({ at: r.onSceneAt, by: null, text: n + " on scene" });
+  });
+  if (c.closedAt) ev.push({ at: c.closedAt, by: null, text: "Closed: " + outcomeLabel(c.outcome) });
+  ev.sort(function (a, b) { return String(a.at).localeCompare(String(b.at)); });
+  return ev;
+}
+// Loans (2026-11-29, owner's yes): two states, Out and Returned, plus
+// whether collateral was collected. Older five-step loans map across.
+var LOAN_OLD = { "created": "out", "released": "out", "picked-up": "out", "returned": "returned", "closed": "returned" };
+// One place for every load-time repair, used by load, import and seed.
+function migrateState(state) {
+  var changed = backfillSeedUnits(state);
+  if (backfillEquipTags(state)) changed = true;
+  if (!Array.isArray(state.flaggedCallers)) { state.flaggedCallers = []; changed = true; }
+  if (!state.addressNotes || typeof state.addressNotes !== "object") { state.addressNotes = {}; changed = true; }
+  var prev = Store.state; Store.state = state;
+  (state.calls || []).forEach(function (c) {
+    if (!Array.isArray(c.events)) { c.events = deriveCallEvents(c); changed = true; }
+    if (c.vehicleColor === undefined) { c.vehicleColor = ""; changed = true; }
+    if (c.plate === undefined) { c.plate = ""; changed = true; }
+  });
+  Store.state = prev || state;
+  (state.loans || []).forEach(function (l) {
+    if (LOAN_OLD[l.status]) { l.status = LOAN_OLD[l.status]; changed = true; }
+    if (l.collateralCollected === undefined) { l.collateralCollected = false; l.collateralNote = ""; changed = true; }
+  });
+  return changed;
+}
 var Store = {
   state: null,
   load: function () {
@@ -288,12 +477,11 @@ var Store = {
         // predate the unit field (pass 5): a stored record with NO
         // `unit` property gets its seed code; a stored empty string
         // (deliberately cleared) is left alone.
-        var unitsFilled = backfillSeedUnits(this.state);
-        if (backfillEquipTags(this.state) || unitsFilled) this.save();
+        if (migrateState(this.state)) this.save();
         return;
       }
     } catch (e) { /* corrupted storage: fall through to seed */ }
-    this.state = freshSeed();
+    this.state = freshSeed(); migrateState(this.state);
     this.save();
   },
   // Appearance (Auto / Light / Dark) is a device preference, not demo
@@ -306,7 +494,7 @@ var Store = {
     return { ok: true, appearance: v };
   },
   save: function () { try { localStorage.setItem(LS_KEY, JSON.stringify(this.state)); } catch (e) { toastErr("Could not save (storage full or blocked)."); } },
-  resetToSeed: function () { this.state = freshSeed(); this.save(); },
+  resetToSeed: function () { this.state = freshSeed(); migrateState(this.state); this.save(); },
   // Clear all user-entered data: blank slate (calls, equipment, fleet,
   // addresses, loans, requests, alerts all gone). Users stay so the
   // role switcher still works; call natures reset to the seed list.
@@ -315,6 +503,7 @@ var Store = {
     s.calls = []; s.equipment = []; s.fleet = []; s.loans = [];
     s.savedAddresses = []; s.excludedAddresses = [];
     s.hiddenRequests = []; s.alerts = []; s.activityLog = [];
+    s.flaggedCallers = []; s.addressNotes = {};
     s.dismissedAlerts = [];
     s.usedKeys = []; s.nextIncident = 1001;
     s.callNatures = clone(window.DISPATCH_SEED.callNatures);
@@ -331,12 +520,17 @@ var Store = {
       data.currentUserId = data.users.length ? data.users[0].id : "u-disp";
     }
     data.usedKeys = data.usedKeys || [];
-    backfillSeedUnits(data); // same pre-unit migration as Store.load
-    backfillEquipTags(data);
+    migrateState(data); // same repairs as Store.load
     this.state = data; this.save();
     return { ok: true };
   },
   log: function (text) { this.state.activityLog.unshift({ at: nowISO(), text: text }); },
+  // Add a line to one call's timeline (by = who did it).
+  ev: function (c, text, by) {
+    if (!c) return;
+    if (!Array.isArray(c.events)) c.events = [];
+    c.events.push({ at: nowISO(), by: by === undefined ? this.me().id : by, text: text });
+  },
   user: function (id) { return this.state.users.find(function (u) { return u.id === id; }); },
   me: function () { return this.user(this.state.currentUserId) || this.state.users[0]; },
   call: function (id) { return this.state.calls.find(function (c) { return c.id === id; }); },
@@ -417,12 +611,14 @@ var Store = {
       id: uid("c"), incident: "INC-" + (this.state.nextIncident++),
       nature: data.nature, status: data.status || "open",
       address: data.address, crossStreets: data.crossStreets || "", vehicle: data.vehicle || "",
+      vehicleColor: data.vehicleColor || "", plate: data.plate || "",
       callerName: data.callerName, callerPhone: data.callerPhone,
       notes: data.notes || "", coordinates: data.coordinates || "", mapsLink: data.mapsLink || "",
       urgent: !!data.urgent, notify: data.notify !== false,
       createdAt: nowISO(), closedAt: null, outcome: null,
-      responders: [], backupNeeded: false, equipmentOut: [], idemKey: idemKey || null
+      responders: [], backupNeeded: false, equipmentOut: [], idemKey: idemKey || null, events: []
     };
+    this.ev(call, call.status === "draft" ? "Saved as a draft" : "Call put out" + (call.urgent ? " as urgent" : (call.notify ? "" : " without an alert")));
     this.state.calls.unshift(call);
     if (idemKey) this.state.usedKeys.push(idemKey);
     if (data.saveAddress && this.state.savedAddresses.indexOf(data.address) === -1) this.state.savedAddresses.push(data.address);
@@ -439,6 +635,7 @@ var Store = {
     c.status = "open";
     if (c.notify) this.state.alerts.unshift({ id: uid("a"), callId: c.id, kind: "call", urgent: c.urgent,
       text: "New call " + c.incident + ": " + c.nature + " at " + c.address, at: nowISO() });
+    this.ev(c, "Draft put out");
     this.log(c.incident + " put out by " + this.me().name); this.save();
     return { ok: true };
   },
@@ -461,6 +658,7 @@ var Store = {
     var digits = (data.callerPhone || "").replace(/\D/g, "");
     if (digits.length < 7) return { ok: false, error: "Enter a valid callback number (at least 7 digits)." };
     c.nature = data.nature; c.address = data.address; c.crossStreets = data.crossStreets || ""; c.vehicle = data.vehicle || "";
+    c.vehicleColor = data.vehicleColor || ""; c.plate = data.plate || "";
     c.callerName = data.callerName; c.callerPhone = data.callerPhone;
     c.notes = data.notes || ""; c.coordinates = data.coordinates || ""; c.mapsLink = data.mapsLink || "";
     c.urgent = !!data.urgent; c.notify = data.notify !== false;
@@ -469,12 +667,43 @@ var Store = {
       c.status = "open";
       if (c.notify) this.state.alerts.unshift({ id: uid("a"), callId: c.id, kind: "call", urgent: c.urgent,
         text: "New call " + c.incident + ": " + c.nature + " at " + c.address, at: nowISO() });
+      this.ev(c, "Draft edited and put out");
       this.log(c.incident + " edited and put out by " + this.me().name);
     } else {
+      this.ev(c, "Draft edited");
       this.log(c.incident + " draft edited by " + this.me().name);
     }
     this.save();
     return { ok: true, call: c };
+  },
+  // Edit a call that is already out, open or closed (2026-11-29, owner:
+  // "make it editable for dispatchers"). Same checks as a new call; the
+  // timeline lists what changed. Making an open call urgent sends an
+  // urgent alert; other edits alert no one.
+  updateCall: function (callId, data) {
+    var c = this.call(callId);
+    if (!c || (c.status !== "open" && c.status !== "closed")) return { ok: false, error: "Only a call that is out can be edited here." };
+    if (!this.can("create-call")) return { ok: false, error: "Only a dispatcher or coordinator can edit a call." };
+    var e2 = callRequiredError(data);
+    if (e2) return { ok: false, error: e2 };
+    if (phoneKey(data.callerPhone).length < 7) return { ok: false, error: "Enter a valid callback number (at least 7 digits)." };
+    var FIELDS = [["nature", "call nature"], ["address", "address"], ["crossStreets", "cross streets"], ["vehicle", "vehicle"],
+      ["vehicleColor", "colour"], ["plate", "plate"], ["callerName", "caller name"], ["callerPhone", "callback number"],
+      ["notes", "notes"], ["coordinates", "coordinates"], ["mapsLink", "maps link"]];
+    var changed = [];
+    FIELDS.forEach(function (f) { var v = data[f[0]] || ""; if ((c[f[0]] || "") !== v) { c[f[0]] = v; changed.push(f[1]); } });
+    var wasUrgent = !!c.urgent, nowUrgent = !!data.urgent;
+    if (wasUrgent !== nowUrgent) { c.urgent = nowUrgent; changed.push(nowUrgent ? "made urgent" : "no longer urgent"); }
+    if (!changed.length) return { ok: true, call: c, unchanged: true };
+    if (nowUrgent && !wasUrgent && c.status === "open") {
+      this.state.alerts.unshift({ id: uid("a"), callId: c.id, kind: "call", urgent: true,
+        text: "Now URGENT: " + c.incident + ": " + c.nature + " at " + c.address, at: nowISO() });
+    }
+    if (data.saveAddress && this.state.savedAddresses.indexOf(c.address) === -1) this.state.savedAddresses.push(c.address);
+    var list = changed.join(", ");
+    this.ev(c, "Edited: " + list);
+    this.log(c.incident + " edited by " + this.me().name + " (" + list + ")"); this.save();
+    return { ok: true, call: c, changed: changed };
   },
   respond: function (callId, eta) {
     var c = this.call(callId); if (!c) return { ok: false, error: "Call not found." };
@@ -483,6 +712,7 @@ var Store = {
     if (!parsed) return { ok: false, error: "Enter an ETA like 15 min or 1h 30m." };
     if (this.isResponding(c, this.me().id)) return { ok: false, error: "You are already responding to this call." };
     c.responders.push({ userId: this.me().id, eta: parsed, at: nowISO() });
+    this.ev(c, this.me().name + " responded, ETA " + parsed);
     this.log(this.me().name + " responded to " + c.incident + " (ETA " + parsed + ")"); this.save();
     return { ok: true };
   },
@@ -491,6 +721,7 @@ var Store = {
     var i = c.responders.findIndex(function (r) { return r.userId === userId; });
     if (i === -1) return { ok: false, error: "That member is not responding to this call." };
     c.responders.splice(i, 1);
+    this.ev(c, this.user(userId).name + " taken off the call");
     this.log(this.user(userId).name + " unassigned from " + c.incident + " by " + this.me().name); this.save();
     return { ok: true };
   },
@@ -507,10 +738,12 @@ var Store = {
     if (on) {
       if (r.onSceneAt) return { ok: false, error: name + " is already marked on scene." };
       r.onSceneAt = nowISO();
+      this.ev(c, name + " on scene");
       this.log(name + " on scene at " + c.incident + (userId === this.me().id ? "" : " (marked by " + this.me().name + ")"));
     } else {
       if (!r.onSceneAt) return { ok: false, error: name + " is not marked on scene." };
       delete r.onSceneAt;
+      this.ev(c, name + " no longer on scene");
       this.log(name + " no longer on scene at " + c.incident + " (by " + this.me().name + ")");
     }
     this.save();
@@ -527,6 +760,7 @@ var Store = {
     if (u.role !== "member" && u.role !== "coordinator") return { ok: false, error: "Only members and coordinators can be assigned to a call." };
     if (this.isResponding(c, userId)) return { ok: false, error: u.name + " is already responding to this call." };
     c.responders.push({ userId: userId, eta: "—", at: nowISO() });
+    this.ev(c, u.name + " added to the call");
     this.log(u.name + " assigned to " + c.incident + " by " + this.me().name + " (ETA —)"); this.save();
     return { ok: true };
   },
@@ -538,6 +772,7 @@ var Store = {
     this.state.alerts = this.state.alerts.filter(function (a) { return !(a.kind === "backup" && a.callId === c.id); });
     this.state.alerts.unshift({ id: uid("a"), callId: c.id, kind: "backup", urgent: c.urgent,
       text: "BACKUP NEEDED on " + c.incident + ": " + c.nature + " at " + c.address, at: nowISO() });
+    this.ev(c, "Backup requested");
     this.log("Backup requested on " + c.incident + " by " + this.me().name); this.save();
     return { ok: true };
   },
@@ -547,6 +782,7 @@ var Store = {
     // Clearing backup removes the matching alert — the banner must
     // never keep saying BACKUP NEEDED after the call says Not needed.
     this.state.alerts = this.state.alerts.filter(function (a) { return !(a.kind === "backup" && a.callId === callId); });
+    if (c.backupNeeded === false) this.ev(c, "Backup no longer needed");
     this.log("Backup cleared on " + c.incident + " by " + this.me().name); this.save();
     return { ok: true };
   },
@@ -567,6 +803,7 @@ var Store = {
     // new-call notification — the banner must never keep surfacing a
     // call that is already closed (D2, pass 5).
     this.state.alerts = this.state.alerts.filter(function (a) { return a.callId !== callId; });
+    this.ev(c, "Closed: " + outcomeLabel(outcome));
     this.log(c.incident + " closed as " + outcomeLabel(outcome) + " by " + this.me().name); this.save();
     return { ok: true };
   },
@@ -585,8 +822,10 @@ var Store = {
       this.state.alerts = this.state.alerts.filter(function (a) { return !(a.kind === "backup" && a.callId === c.id); });
       this.state.alerts.unshift({ id: uid("a"), callId: c.id, kind: "backup", urgent: c.urgent,
         text: "BACKUP NEEDED on " + c.incident + ": " + c.nature + " at " + c.address, at: nowISO() });
+      this.ev(c, "Backup request restored");
       this.log("Backup request restored on " + c.incident + " on reopen by " + this.me().name);
     }
+    this.ev(c, "Reopened");
     this.log(c.incident + " reopened by " + this.me().name); this.save();
     return { ok: true };
   },
@@ -631,6 +870,7 @@ var Store = {
     if (it.kind === "loan-only") return { ok: false, error: it.name + " is loan-only — use the loan flow, not a call checkout." };
     it.status = "out-on-call"; it.callId = c.id; it.checkedOutBy = this.me().id;
     c.equipmentOut.push(it.id);
+    this.ev(c, equipLabel(it) + " put on the call");
     this.log((it.tag ? it.tag + " " : "") + it.name + " checked out on " + c.incident + " by " + this.me().name); this.save();
     return { ok: true, item: it };
   },
@@ -638,12 +878,12 @@ var Store = {
     var it = this.item(itemId); if (!it) return { ok: false, error: "Item not found." };
     if (it.status === "in-stock") return { ok: false, error: it.name + " is already in stock." };
     var c = it.callId ? this.call(it.callId) : null;
-    if (c) { var i = c.equipmentOut.indexOf(it.id); if (i !== -1) c.equipmentOut.splice(i, 1); }
+    if (c) { var i = c.equipmentOut.indexOf(it.id); if (i !== -1) c.equipmentOut.splice(i, 1); this.ev(c, equipLabel(it) + " returned"); }
     it.status = "in-stock"; it.callId = null; it.checkedOutBy = null;
     this.log(it.name + " returned by " + this.me().name); this.save();
     return { ok: true };
   },
-  createLoan: function (itemId, callId, borrower, loanAgreed) {
+  createLoan: function (itemId, callId, borrower, loanAgreed, collateralCollected, collateralNote) {
     var it = this.item(itemId); var c = this.call(callId);
     if (!it || !c) return { ok: false, error: "Item or call not found." };
     if (!loanAgreed) return { ok: false, error: "Tick the “loan agreed” checkbox — a loan needs the borrower to agree." };
@@ -651,19 +891,74 @@ var Store = {
     if (it.status !== "in-stock") return { ok: false, error: it.name + " is not in stock (one active checkout per item)." };
     if (it.kind !== "loan-only" && it.kind !== "call-only") return { ok: false, error: "Unknown item kind." };
     it.status = "out-on-loan"; it.callId = c.id; it.checkedOutBy = this.me().id;
-    var loan = { id: uid("l"), itemId: it.id, callId: c.id, borrower: borrower.trim(), loanAgreed: true, status: "created", createdAt: nowISO() };
+    var note = (collateralNote || "").trim();
+    var loan = { id: uid("l"), itemId: it.id, callId: c.id, borrower: borrower.trim(), loanAgreed: true, status: "out", createdAt: nowISO(),
+      collateralCollected: !!collateralCollected, collateralNote: note, returnedAt: null };
     this.state.loans.unshift(loan);
+    this.ev(c, equipLabel(it) + " loaned to " + borrower.trim() + (collateralCollected ? " (collateral collected" + (note ? ": " + note : "") + ")" : " (no collateral)"));
     this.log("Loan of " + it.name + " to " + borrower.trim() + " created on " + c.incident); this.save();
     return { ok: true, loan: loan };
   },
-  advanceLoan: function (loanId, step) {
+  // Collateral collected after the loan went out.
+  setLoanCollateral: function (loanId, note) {
     var loan = this.state.loans.find(function (l) { return l.id === loanId; });
     if (!loan) return { ok: false, error: "Loan not found." };
-    var order = ["created", "released", "picked-up", "returned", "closed"];
-    if (order.indexOf(step) === -1) return { ok: false, error: "Unknown loan step." };
-    loan.status = step;
-    if (step === "returned" || step === "closed") { var r = this.returnEquipment(loan.itemId); if (!r.ok && step === "closed") { /* item already returned */ } }
-    this.log("Loan " + loan.id.slice(0, 8) + " moved to " + step + " by " + this.me().name); this.save();
+    var was = loan.collateralCollected;
+    // A returned loan's notes can still be corrected once collateral was taken.
+    if (loan.status !== "out" && !was) return { ok: false, error: "That loan is already returned." };
+    loan.collateralCollected = true; loan.collateralNote = (note || "").trim();
+    var it = this.item(loan.itemId);
+    this.ev(this.call(loan.callId), (was ? "Collateral notes updated for " : "Collateral collected for ") + (it ? equipLabel(it) : "a loan") + (loan.collateralNote ? ": " + loan.collateralNote : ""));
+    this.log("Collateral collected for the loan to " + loan.borrower + " by " + this.me().name); this.save();
+    return { ok: true };
+  },
+  returnLoan: function (loanId) {
+    var loan = this.state.loans.find(function (l) { return l.id === loanId; });
+    if (!loan) return { ok: false, error: "Loan not found." };
+    if (loan.status !== "out") return { ok: false, error: "That loan is already returned." };
+    loan.status = "returned"; loan.returnedAt = nowISO();
+    var it = this.item(loan.itemId);
+    if (it && it.status === "out-on-loan") { it.status = "in-stock"; it.callId = null; it.checkedOutBy = null; }
+    this.ev(this.call(loan.callId), (it ? equipLabel(it) : "Loan item") + " returned from loan by " + loan.borrower);
+    this.log((it ? it.name : "Loan item") + " returned from loan by " + loan.borrower + " (marked by " + this.me().name + ")"); this.save();
+    return { ok: true, loan: loan };
+  },
+
+  /* ----- repeat and flagged callers, address notes (2026-11-29) ----- */
+  pastCallsFrom: function (phone, exceptId) {
+    var k = phoneKey(phone); if (k.length < 7) return [];
+    return this.state.calls.filter(function (c) { return c.id !== exceptId && c.status !== "draft" && phoneKey(c.callerPhone) === k; })
+      .sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
+  },
+  callerFlag: function (phone) {
+    var k = phoneKey(phone); if (k.length < 7) return null;
+    return (this.state.flaggedCallers || []).find(function (f) { return f.phone === k; }) || null;
+  },
+  flagCaller: function (phone, note) {
+    if (!this.can("create-call")) return { ok: false, error: "Only a dispatcher or coordinator can flag a caller." };
+    var k = phoneKey(phone); if (k.length < 7) return { ok: false, error: "That call has no valid callback number." };
+    note = (note || "").trim(); if (!note) return { ok: false, error: "Write a short note on why this caller is flagged." };
+    var f = this.callerFlag(phone);
+    if (f) { f.note = note; f.by = this.me().id; f.at = nowISO(); }
+    else this.state.flaggedCallers.push({ phone: k, note: note, by: this.me().id, at: nowISO() });
+    this.log("Caller flagged by " + this.me().name); this.save();
+    return { ok: true };
+  },
+  unflagCaller: function (phone) {
+    if (!this.can("create-call")) return { ok: false, error: "Only a dispatcher or coordinator can remove a flag." };
+    var k = phoneKey(phone);
+    this.state.flaggedCallers = (this.state.flaggedCallers || []).filter(function (f) { return f.phone !== k; });
+    this.log("Caller flag removed by " + this.me().name); this.save();
+    return { ok: true };
+  },
+  addressNote: function (addr) { return ((this.state.addressNotes || {})[String(addr || "").trim()] || ""); },
+  setAddressNote: function (addr, note) {
+    if (!this.can("create-call") && !this.can("manage-addresses")) return { ok: false, error: "Only a dispatcher or coordinator can change address notes." };
+    addr = String(addr || "").trim(); if (!addr) return { ok: false, error: "No address." };
+    note = (note || "").trim();
+    if (!this.state.addressNotes) this.state.addressNotes = {};
+    if (note) this.state.addressNotes[addr] = note; else delete this.state.addressNotes[addr];
+    this.log("Address note " + (note ? "saved" : "removed") + " for " + addr + " by " + this.me().name); this.save();
     return { ok: true };
   },
 
@@ -712,7 +1007,11 @@ var Store = {
   editAddress: function (oldAddr, newAddr) {
     var i = this.state.savedAddresses.indexOf(oldAddr);
     if (i === -1 || !newAddr || !newAddr.trim()) return { ok: false, error: "Address not found or new address empty." };
-    this.state.savedAddresses[i] = newAddr.trim(); this.save(); return { ok: true };
+    this.state.savedAddresses[i] = newAddr.trim();
+    // An address note moves with the address.
+    var notes = this.state.addressNotes || {};
+    if (notes[oldAddr] && oldAddr !== newAddr.trim()) { notes[newAddr.trim()] = notes[oldAddr]; delete notes[oldAddr]; }
+    this.save(); return { ok: true };
   },
   deleteAddress: function (addr) {
     var i = this.state.savedAddresses.indexOf(addr); if (i === -1) return { ok: false, error: "Address not found." };
@@ -785,7 +1084,7 @@ var Store = {
 };
 
 /* ---------------- UI ---------------- */
-var App = { tab: "home", pendingCall: null, idemKey: null, editingDraftId: null, bannerAlertIds: [] };
+var App = { tab: "home", pendingCall: null, idemKey: null, editingDraftId: null, editingCallId: null, bannerAlertIds: [] };
 
 function roleLabel(r) { return {"super-admin":"Super admin","coordinator":"Coordinator","dispatcher":"Dispatcher","member":"Member"}[r] || r; }
 function userName(id) { var u = Store.user(id); return u ? esc(u.name) : "—"; }
@@ -801,6 +1100,8 @@ var ICONS = {
   check: svg('<polyline points="20 6 9 17 4 12"/>'),
   chev: svg('<polyline points="9 18 15 12 9 6"/>'),
   route: svg('<polygon points="3 11 22 2 13 21 11 13 3 11"/>'),
+  edit: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+  qr: svg('<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3"/>'),
   home: svg('<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>'),
   list: svg('<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>'),
   plus: svg('<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>'),
@@ -815,7 +1116,7 @@ var ICONS = {
   database: svg('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>')
 };
 // Bottom tab bar icons (icons + labels). Keys are tab ids.
-var TAB_ICON = { home: "home", calls: "list", new: "plus", requests: "inbox", contacts: "users", manage: "gear", equipment: "wrench", dashboard: "chart", reports: "file", history: "clock", data: "database" };
+var TAB_ICON = { home: "home", calls: "list", new: "plus", requests: "inbox", contacts: "users", manage: "gear", equipment: "wrench", activity: "chart", data: "database" };
 // Call card, reference layout: big address + incident/time on top,
 // icon-led rows (what / phone / notes), responder pills, then a
 // 5-icon action bar — Add, Backup, Close, Call, Maps. Only the
@@ -934,7 +1235,7 @@ function callCard(c) {
     '<button type="button" class="card-chev" data-action="open-call" data-id="' + c.id + '" aria-label="Open ' + esc(c.incident) + ' — ' + esc(c.nature) + '">' + ICONS.chev + "</button></div>" +
     (badges.length ? '<div class="badges">' + badges.join(" ") + "</div>" : "") +
     '<div class="card-row"><span class="ic">' + ICONS.info + '</span><span class="val"><strong>' + esc(c.nature) + "</strong>" +
-    (c.vehicle ? ' · <span class="veh">' + esc(c.vehicle) + "</span>" : "") + "</span></div>" +
+    (c.vehicle ? ' · <span class="veh">' + esc([c.vehicleColor, c.vehicle].filter(Boolean).join(" ")) + "</span>" : "") + "</span></div>" +
     (canSee
       ? '<div class="card-row"><span class="ic">' + ICONS.phone + '</span><span class="val"><strong>' + esc(c.callerName) + '</strong> — <a href="tel:' + esc(c.callerPhone.replace(/[^0-9+]/g, "")) + '">' + esc(c.callerPhone) + "</a></span></div>"
       : '<div class="card-row"><span class="ic">' + ICONS.phone + '</span><span class="val dim">' + (c.status === "closed"
@@ -956,10 +1257,8 @@ function allTabs() {
   tabs.push(["equipment", "Equipment"]);
   if (Store.can("manage-inventory") || Store.can("manage-members")) tabs.push(["manage", "Manage"]);
   tabs.push(["contacts", "Contacts"]);
-  tabs.push(["dashboard", "My stats"]);
-  if (Store.can("reports")) tabs.push(["reports", "Reports"]);
+  tabs.push(["activity", "Activity"]);
   if (Store.can("approve-hidden")) tabs.push(["requests", "Requests"]);
-  tabs.push(["history", "My history"]);
   tabs.push(["data", "My data"]);
   return tabs;
 }
@@ -974,7 +1273,7 @@ function primaryTabs() {
 function menuGroups() {
   var prim = primaryTabs().map(function (t) { return t[0]; });
   var rest = allTabs().filter(function (t) { return prim.indexOf(t[0]) === -1; });
-  var GROUP = { dashboard: "Activity", history: "Activity", reports: "Activity", equipment: "Equipment", contacts: "Directory", manage: "Directory", data: "Personal" };
+  var GROUP = { activity: "Activity", equipment: "Equipment", contacts: "Directory", manage: "Directory", data: "Personal" };
   var ORDER = ["Activity", "Equipment", "Directory", "Personal"];
   var groups = {};
   rest.forEach(function (t) { var g = GROUP[t[0]] || "More"; (groups[g] = groups[g] || []).push(t); });
@@ -1096,7 +1395,10 @@ function render() {
   if (wr) wr.textContent = me.unit && me.unit.trim() ? me.unit.trim() : roleLabel(me.role);
   var tabs = primaryTabs();
   var all = allTabs();
-  if (!all.some(function (t) { return t[0] === App.tab; })) App.tab = "home";
+  // The QR labels page has no tab of its own: it opens from Equipment
+  // for the people who see the Print QR labels button.
+  var labelsOk = App.tab === "labels" && all.some(function (t) { return t[0] === "equipment"; }) && (Store.can("manage-inventory") || Store.can("create-call"));
+  if (!labelsOk && !all.some(function (t) { return t[0] === App.tab; })) App.tab = "home";
   $("#tabs").innerHTML = tabs.map(function (t) {
     // Bottom tab bar (icons + labels, fixed, thumb-reach): the same
     // primary tabs per role as before — the top tab row is gone.
@@ -1151,8 +1453,9 @@ function render() {
   // deeper bottom pad (see styles.css) without touching Home.
   v.dataset.view = App.tab;
   var fn = { home: viewHome, calls: viewCalls, new: viewNewCall, equipment: viewEquipment, manage: viewManage,
-    contacts: viewContacts, dashboard: viewDashboard, reports: viewReports, requests: viewRequests,
-    history: viewHistory, data: viewData }[App.tab] || viewHome;
+    contacts: viewContacts, activity: viewActivity, requests: viewRequests, labels: viewLabels,
+    // Old page names (My stats, Reports, My history) now open Activity.
+    dashboard: viewActivity, reports: viewActivity, history: viewActivity, data: viewData }[App.tab] || viewHome;
   v.innerHTML = fn();
 }
 
@@ -1280,7 +1583,6 @@ function viewCalls() {
     '<div class="stat"><span class="stat-n">' + nOpen + '</span><span class="stat-l">Open</span></div>' +
     '<div class="stat"><span class="stat-n">' + nCovered + '</span><span class="stat-l">Covered</span></div>' +
     '<div class="stat"><span class="stat-n">' + nClosed + '</span><span class="stat-l">Closed</span></div></div>';
-  h += '<p class="muted">Newest first. Tap a call for details. List only — no map view in this version.</p>';
   h += '<div class="search-box"><label for="call-search" class="sr-only">Search calls</label>' +
     '<input type="search" id="call-search" placeholder="Search address, incident, nature, unit…" autocomplete="off" enterkeyhint="search" value="' + esc(App.callQuery || "") + '"></div>';
   return h + '<div id="calls-results">' + callsResultsHTML() + "</div>";
@@ -1289,7 +1591,7 @@ function viewCalls() {
 // when this user may see them, so a search can never reveal (or
 // confirm) a hidden caller — UI-only, like every privacy rule here.
 function callSearchText(c, me) {
-  var parts = [c.incident, c.address, c.crossStreets, c.nature, c.vehicle, c.notes, townOf(c.address), c.status === "closed" ? "closed " + outcomeLabel(c.outcome) : c.status, c.urgent ? "urgent" : ""];
+  var parts = [c.incident, c.address, c.crossStreets, c.nature, c.vehicle, c.vehicleColor, c.plate, c.notes, townOf(c.address), c.status === "closed" ? "closed " + outcomeLabel(c.outcome) : c.status, c.urgent ? "urgent" : ""];
   c.responders.forEach(function (r) { var u = Store.user(r.userId); if (u) parts.push(u.name, u.unit || ""); });
   if (Store.canSeeCaller(c, me.id)) parts.push(c.callerName, c.callerPhone);
   return parts.filter(Boolean).join(" ").toLowerCase();
@@ -1322,6 +1624,7 @@ function viewNewCall() {
   // nothing has to be retyped.
   var d = App.pendingCall || {};
   var editing = App.editingDraftId ? Store.call(App.editingDraftId) : null;
+  var editingOut = App.editingCallId ? Store.call(App.editingCallId) : null;
   // The nature field shows an honest placeholder until the user picks
   // one: a native <select> with no option marked selected displays its
   // FIRST option ("Flat Tire") as if chosen, while nothing was ever
@@ -1331,7 +1634,10 @@ function viewNewCall() {
   var opts = '<option value="" disabled' + (d.nature ? "" : " selected") + ">Choose a call nature…</option>" +
     s.callNatures.map(function (n) { return '<option value="' + esc(n) + '"' + (d.nature === n ? " selected" : "") + ">" + esc(n) + "</option>"; }).join("");
   var alertKind = d.alertKind || "normal";
-  var h = "<h1>" + (editing ? "Edit draft " + esc(editing.incident) : "New call") + "</h1>";
+  var h = "<h1>" + (editingOut ? "Edit " + esc(editingOut.incident) : (editing ? "Edit draft " + esc(editing.incident) : "New call")) + "</h1>";
+  // The one place the full test-data warning shows (2026-11-29: once,
+  // where data is typed in, instead of on every screen).
+  if (!editingOut) h += '<p class="warn">Test prototype on your own device — do not enter real live-dispatch caller or member data.</p>';
   // Grouped into three panels (what, caller, alert). Every field that
   // createCall requires is marked — Caller name was required but
   // unmarked, so the first sign of it was an error on Review.
@@ -1342,44 +1648,69 @@ function viewNewCall() {
     '<label for="nc-nature">Call nature' + reqMark + '</label><select id="nc-nature" name="nature" aria-required="true">' + opts + "</select>" +
     '<label for="nc-address">Address' + reqMark + '</label><input type="text" id="nc-address" name="address" list="addr-list" placeholder="Start typing an address…" autocomplete="off" aria-required="true" value="' + esc(d.address || "") + '">' +
     '<datalist id="addr-list">' + s.savedAddresses.map(function (a) { return '<option value="' + esc(a) + '">'; }).join("") + "</datalist>" +
-    '<div id="nc-suggest"></div>' +
+    '<div id="nc-suggest"></div><div id="nc-addr-note">' + addrNoteHint(d.address) + "</div>" +
     '<label for="nc-cross">Cross streets <span class="req-hint">(optional)</span></label><input type="text" id="nc-cross" name="crossStreets" placeholder="e.g. near Main St &amp; 2nd Ave" autocomplete="off" value="' + esc(d.crossStreets || "") + '">' +
     '<label class="check"><input type="checkbox" id="nc-save-addr"' + (d.saveAddress ? " checked" : "") + '> Save this address for next time</label>' +
     '<label class="check"><input type="checkbox" id="nc-exclude-addr"> Exclude this address from history suggestions</label>' +
     '<label for="nc-vehicle">Vehicle (car type)</label><input type="text" id="nc-vehicle" name="vehicle" placeholder="e.g. Honda Accord" value="' + esc(d.vehicle || "") + '">' +
+    '<div class="field-row"><div><label for="nc-color">Colour</label><input type="text" id="nc-color" name="vehicleColor" placeholder="e.g. Silver" autocomplete="off" value="' + esc(d.vehicleColor || "") + '"></div>' +
+    '<div><label for="nc-plate">Plate</label><input type="text" id="nc-plate" name="plate" placeholder="e.g. ABC-1234" autocomplete="off" autocapitalize="characters" value="' + esc(d.plate || "") + '"></div></div>' +
     '<label for="nc-notes">Notes</label><textarea id="nc-notes" name="notes" placeholder="What the caller told you">' + esc(d.notes || "") + "</textarea>" +
     "</section>" +
     '<section class="panel"><h2 class="panel-title">Caller</h2>' +
     '<label for="nc-name">Caller name' + reqMark + '</label><input type="text" id="nc-name" name="callerName" autocomplete="off" aria-required="true" value="' + esc(d.callerName || "") + '">' +
     '<label for="nc-phone">Callback number <span class="req">*</span> <span class="req-hint">(required)</span></label><input type="tel" id="nc-phone" name="callerPhone" placeholder="555-0100" autocomplete="off" aria-required="true" value="' + esc(d.callerPhone || "") + '">' +
+    '<div id="nc-caller-hint">' + callerHint(d.callerPhone, editingOut ? editingOut.id : (editing ? editing.id : null)) + "</div>" +
     '<details class="more"' + (d.coordinates || d.mapsLink ? " open" : "") + "><summary>Location extras (optional)</summary>" +
     '<label for="nc-coords">Coordinates (optional)</label><input type="text" id="nc-coords" name="coordinates" placeholder="e.g. 41.2743, -75.8835" value="' + esc(d.coordinates || "") + '">' +
     '<label for="nc-maps">Google Maps link (optional — paste a link)</label><input type="text" id="nc-maps" name="mapsLink" placeholder="https://maps.google.com/…" value="' + esc(d.mapsLink || "") + '">' +
     "</details></section>" +
+    (editingOut ? '<fieldset class="panel alert-kinds"><legend class="panel-title">Priority</legend>' +
+    '<label class="tile"><input type="radio" name="alertKind" value="normal"' + (alertKind !== "urgent" ? " checked" : "") + '> <span><strong>Normal</strong></span></label>' +
+    '<label class="tile tile-urgent"><input type="radio" name="alertKind" value="urgent"' + (alertKind === "urgent" ? " checked" : "") + '> <span><strong>Urgent</strong> — making an open call urgent alerts everyone again</span></label></fieldset>' :
     '<fieldset class="panel alert-kinds"><legend class="panel-title">Alert</legend>' +
     '<label class="tile"><input type="radio" name="alertKind" value="normal"' + (alertKind === "normal" ? " checked" : "") + '> <span><strong>Normal</strong> — alert everyone in the org</span></label>' +
     '<label class="tile tile-urgent"><input type="radio" name="alertKind" value="urgent"' + (alertKind === "urgent" ? " checked" : "") + '> <span><strong>Urgent</strong> — different sound/vibration, bypasses the app’s own night mute (in this prototype: shown as urgent)</span></label>' +
-    '<label class="tile"><input type="radio" name="alertKind" value="none"' + (alertKind === "none" ? " checked" : "") + '> <span><strong>Don’t notify</strong> — create silently</span></label></fieldset>' +
+    '<label class="tile"><input type="radio" name="alertKind" value="none"' + (alertKind === "none" ? " checked" : "") + '> <span><strong>Don’t notify</strong> — create silently</span></label></fieldset>') +
     '<div id="nc-error" class="dlg-error" role="alert" hidden></div>' +
-    '<div class="form-submit"><button class="btn btn-block" type="submit">Review call</button></div>' +
+    '<div class="form-submit"><button class="btn btn-block" type="submit">' + (editingOut ? "Review changes" : "Review call") + "</button>" +
+    (editingOut ? '<button class="btn secondary btn-block" type="button" data-action="cancel-edit-call">Cancel editing</button>' : "") + "</div>" +
     "</form><div id=\"nc-summary\"></div>";
   return h;
 }
 
+// New call hints (2026-11-29): a saved address note, and whether this
+// number called before or is flagged. Shown to dispatchers typing the
+// call, who can already see every caller.
+function addrNoteHint(addr) {
+  var n = Store.addressNote(addr);
+  return n ? '<p class="addr-note">Address note: ' + esc(n) + "</p>" : "";
+}
+function callerHint(phone, exceptId) {
+  var h = "";
+  var f = Store.callerFlag(phone);
+  if (f) h += '<p class="flag-warn"><strong>Flagged caller.</strong> ' + esc(f.note) + "</p>";
+  var past = Store.pastCallsFrom(phone, exceptId);
+  if (past.length) h += '<p class="repeat-caller">This number called ' + (past.length === 1 ? "once" : past.length + " times") + " before: " +
+    past.slice(0, 3).map(function (p) { return esc(p.incident) + " " + esc(p.nature) + " (" + esc(fmtDate(p.createdAt)) + ")"; }).join(", ") + ".</p>";
+  return h;
+}
 function newCallSummary(data) {
   var h = "<h2>Review before confirming</h2><div class=\"panel\"><dl class=\"kv\">" +
     "<dt>Nature</dt><dd>" + esc(data.nature) + "</dd>" +
     "<dt>Address</dt><dd>" + esc(data.address) + "</dd>" +
     (data.crossStreets ? "<dt>Cross streets</dt><dd>" + esc(data.crossStreets) + "</dd>" : "") +
-    "<dt>Vehicle</dt><dd>" + esc(data.vehicle || "—") + "</dd>" +
+    "<dt>Vehicle</dt><dd>" + esc(vehicleText(data) || "—") + "</dd>" +
     "<dt>Caller</dt><dd>" + esc(data.callerName) + " — " + esc(data.callerPhone) + "</dd>" +
     "<dt>Notes</dt><dd>" + esc(data.notes || "—") + "</dd>" +
     "<dt>Coordinates</dt><dd>" + esc(data.coordinates || "—") + "</dd>" +
     "<dt>Maps link</dt><dd>" + esc(data.mapsLink || "—") + "</dd>" +
-    "<dt>Alert</dt><dd>" + esc({ normal: "Normal", urgent: "Urgent", none: "Don’t notify" }[data.alertKind] || data.alertKind) + "</dd></dl></div>" +
+    "<dt>" + (App.editingCallId ? "Priority" : "Alert") + "</dt><dd>" + esc({ normal: "Normal", urgent: "Urgent", none: "Don’t notify" }[data.alertKind] || data.alertKind) + "</dd></dl></div>" +
+    (App.editingCallId ? '<div class="btn-stack"><button class="btn btn-block go" data-action="confirm-call" data-status="edit">Save changes</button>' +
+    '<button class="btn secondary btn-block" data-action="cancel-summary">Back to edit</button></div>' :
     '<div class="btn-stack"><button class="btn btn-block go" data-action="confirm-call" data-status="open">Put out call</button>' +
     '<button class="btn secondary btn-block" data-action="confirm-call" data-status="draft">Save as draft (no notifications)</button>' +
-    '<button class="btn secondary btn-block" data-action="cancel-summary">Back to edit</button></div>';
+    '<button class="btn secondary btn-block" data-action="cancel-summary">Back to edit</button></div>');
   return h;
 }
 
@@ -1526,10 +1857,14 @@ function askConfirm(title, msg, yesLabel, onYes, danger) {
 }
 // onSave(value) returns a Store result ({ok, error}); an error shows
 // inline and keeps the dialog open.
-function askText(title, label, value, saveLabel, onSave) {
+function askText(title, label, value, saveLabel, onSave, opts) {
   App.pendingAsk = onSave;
+  opts = opts || {};
+  var ph = opts.placeholder ? ' placeholder="' + esc(opts.placeholder) + '"' : "";
   openDialog("<h2>" + esc(title) + '</h2><form id="ask-form" novalidate><label for="ask-input">' + esc(label) + "</label>" +
-    '<input type="text" id="ask-input" name="value" autocomplete="off" value="' + esc(value || "") + '">' +
+    (opts.multiline
+      ? '<textarea id="ask-input" name="value" rows="4"' + ph + ">" + esc(value || "") + "</textarea>"
+      : '<input type="text" id="ask-input" name="value" autocomplete="off"' + ph + ' value="' + esc(value || "") + '">') +
     '<div id="dlg-error" class="dlg-error" role="alert" hidden></div>' +
     '<div class="btn-row dlg-foot"><button class="btn" type="submit">' + esc(saveLabel) + "</button>" +
     '<button class="btn secondary" type="button" data-action="close-dialog">Cancel</button></div></form>');
@@ -1599,8 +1934,15 @@ function callDetailHTML(c) {
   var h = '<p class="detail-kicker">' + esc(c.incident) + " · " + esc(whenText(c.createdAt)) + "</p>" +
     "<h2>" + esc(c.nature) + "</h2>" +
     '<div class="badges">' + chips.join(" ") + "</div>";
+  // A flagged caller's note leads the sheet, for anyone allowed to see
+  // the caller (the flag is about the caller, so it follows the same
+  // privacy rule as the caller's name and number).
+  var flag = canSee ? Store.callerFlag(c.callerPhone) : null;
+  if (flag) h += '<div class="flag-warn" role="note"><strong>Flagged caller.</strong> ' + esc(flag.note) + "</div>";
+  var addrNote = Store.addressNote(c.address);
   h += '<div class="detail-addr"><span class="ic">' + ICONS.pin + "</span><span>" + esc(c.address) +
-    (c.crossStreets ? '<span class="detail-xst">' + esc(c.crossStreets) + "</span>" : "") + "</span></div>";
+    (c.crossStreets ? '<span class="detail-xst">' + esc(c.crossStreets) + "</span>" : "") +
+    (addrNote ? '<span class="addr-note">' + esc(addrNote) + "</span>" : "") + "</span></div>";
   // One big Navigate button opens the address in Maps (Railway's call
   // screen leads with it); Call caller sits under it when allowed.
   h += '<a class="btn btn-block detail-nav" href="' + esc(mapsUrl) + '" target="_blank" rel="noopener">' + ICONS.route + "<span>Navigate</span></a>";
@@ -1608,12 +1950,12 @@ function callDetailHTML(c) {
 
   h += '<dl class="kv detail-kv"><dt>Status</dt><dd>' + esc(statusText(c)) + "</dd>" +
     (c.crossStreets ? "<dt>Cross streets</dt><dd>" + esc(c.crossStreets) + "</dd>" : "") +
-    "<dt>Vehicle</dt><dd>" + esc(c.vehicle || "—") + "</dd>" +
+    "<dt>Vehicle</dt><dd>" + esc(vehicleText(c) || "—") + "</dd>" +
     "<dt>Notes</dt><dd>" + esc(c.notes || "—") + "</dd>";
   if (c.coordinates) h += "<dt>Coordinates</dt><dd>" + esc(c.coordinates) + "</dd>";
   if (c.mapsLink) h += '<dt>Maps link</dt><dd><a href="' + esc(c.mapsLink) + '" target="_blank" rel="noopener">' + esc(c.mapsLink) + "</a></dd>";
   if (canSee) {
-    h += "<dt>Caller</dt><dd>" + esc(c.callerName) + " — <a href=\"tel:" + tel + "\">" + esc(c.callerPhone) + "</a></dd>";
+    h += "<dt>Caller</dt><dd>" + esc(c.callerName) + " — <a href=\"tel:" + tel + "\">" + esc(c.callerPhone) + "</a>" + repeatCallerHTML(c) + "</dd>";
   } else if (c.status === "closed") {
     // Responders CAN still see the caller on a closed call (owner
     // reversal 2026-11-17); only non-responders need a grant.
@@ -1648,6 +1990,15 @@ function callDetailHTML(c) {
     }).join("");
   }
   h += "<dt>Equipment out</dt><dd>" + equipOutHTML + "</dd></dl>";
+  // Dispatchers can fix a call once it is out (2026-11-29).
+  var staff = Store.can("create-call");
+  if (staff && (c.status === "open" || c.status === "closed")) {
+    var callerBtns = canSee ? (flag
+      ? '<button class="btn secondary" data-action="flag-caller" data-id="' + c.id + '">Edit caller flag</button><button class="btn secondary" data-action="unflag-caller" data-id="' + c.id + '">Remove flag</button>'
+      : '<button class="btn secondary" data-action="flag-caller" data-id="' + c.id + '">Flag this caller</button>') : "";
+    h += '<div class="btn-row detail-edit"><button class="btn secondary" data-action="edit-call" data-id="' + c.id + '">' + ICONS.edit + "<span>Edit call</span></button>" +
+      '<button class="btn secondary" data-action="address-note" data-id="' + c.id + '">' + (addrNote ? "Edit address note" : "Add address note") + "</button>" + callerBtns + "</div>";
+  }
 
   if (c.status === "open") {
     if ((me.role === "member" || me.role === "coordinator") && !responding) {
@@ -1709,7 +2060,9 @@ function callDetailHTML(c) {
         h += '<form id="loan-form" class="subform" data-call="' + c.id + '"><label for="loan-item">Loan an item to the caller</label><select id="loan-item" name="itemId">' +
           loanable.map(function (e) { return '<option value="' + e.id + '">' + esc(e.name) + "</option>"; }).join("") + "</select>" +
           '<label for="loan-borrower">Borrower name</label><input type="text" id="loan-borrower" name="borrower">' +
-          '<label class="check"><input type="checkbox" name="loanAgreed"> Loan agreed (checkbox — no signing in this version)</label>' +
+          '<label class="check"><input type="checkbox" name="collateral" id="loan-collateral"> Collateral collected</label>' +
+          '<label for="loan-collateral-note">Collateral notes <span class="req-hint">(optional)</span></label><textarea id="loan-collateral-note" name="collateralNote" rows="3" placeholder="What was taken and how, e.g. $40 cash, collected by the responder at the scene"></textarea>' +
+          '<label class="check"><input type="checkbox" name="loanAgreed"> The borrower agreed to the loan</label>' +
           '<div id="dlg-error" class="dlg-error" role="alert" hidden></div>' +
           '<div><button class="btn secondary" type="submit">Create loan</button></div></form>';
       }
@@ -1733,8 +2086,33 @@ function callDetailHTML(c) {
     if (Store.can("reopen")) h += '<button class="btn" data-action="reopen" data-id="' + c.id + '">Reopen call (responses, assignments and equipment stay as they were)</button>';
     if (me.role === "member" && !(myReq && myReq.status === "pending") && !grant) h += '<button class="btn secondary" data-action="request-hidden" data-id="' + c.id + '">Request caller name + phone (dispatcher approval needed)</button>';
   }
+  h += timelineHTML(c);
   h += '<div class="dlg-foot"><button class="btn secondary btn-block" data-action="close-dialog">Cancel</button></div>';
   return h;
+}
+// "Silver Honda Accord · plate ABC-1234"
+function vehicleText(c) {
+  var v = [c.vehicleColor, c.vehicle].filter(Boolean).join(" ");
+  if (c.plate) v += (v ? " · " : "") + "plate " + c.plate;
+  return v;
+}
+// Earlier calls from the same number (only shown with the caller).
+function repeatCallerHTML(c) {
+  var past = Store.pastCallsFrom(c.callerPhone, c.id);
+  if (!past.length) return "";
+  return '<span class="repeat-caller">Called ' + (past.length === 1 ? "once" : past.length + " times") + " before: " +
+    past.slice(0, 3).map(function (p) { return esc(p.incident) + " (" + esc(fmtDate(p.createdAt)) + ")"; }).join(", ") + (past.length > 3 ? " and more" : "") + "</span>";
+}
+function fmtDate(s) { var d = new Date(s); return isFinite(d) ? d.toLocaleDateString([], { month: "short", day: "numeric" }) : ""; }
+// Call timeline: oldest first, who did it after the time.
+function timelineHTML(c) {
+  var ev = (c.events || []).slice().sort(function (a, b) { return String(a.at).localeCompare(String(b.at)); });
+  if (!ev.length) return "";
+  return '<section class="detail-sec"><h3>Timeline</h3><ol class="timeline">' + ev.map(function (e) {
+    var who = e.by ? Store.user(e.by) : null;
+    return '<li><span class="tl-at">' + esc(whenText(e.at)) + '</span><span class="tl-text">' + esc(e.text) +
+      (who && e.text.indexOf(who.name) !== 0 ? '<span class="tl-by"> · ' + esc(who.name) + "</span>" : "") + "</span></li>";
+  }).join("") + "</ol></section>";
 }
 
 /* ----- equipment, loans, contacts, dashboard, reports, history ----- */
@@ -1742,9 +2120,10 @@ function viewEquipment() {
   var me = Store.me();
   var canManage = Store.can("manage-inventory");
   var h = "<h1>Equipment</h1>";
-  h += '<p class="muted">One active checkout per item. Equipment is used only through a call; loans use the “loan agreed” checkbox, no signing. ' +
-    (canManage ? "You can add and edit items." : "You can use items on calls you are responding to; managing inventory needs the inventory-manager role.") + "</p>";
-  if (canManage) h += '<button class="btn" data-action="equip-add">Add equipment item</button>';
+  h += '<p class="muted">Items go on a call from the call’s Add equipment button.</p>';
+  var eqBtns = (canManage ? '<button class="btn" data-action="equip-add">Add equipment item</button>' : "") +
+    (canManage || Store.can("create-call") ? '<button class="btn secondary" data-action="tab" data-tab="labels">' + ICONS.qr + "<span>Print QR labels</span></button>" : "");
+  if (eqBtns) h += '<div class="btn-row">' + eqBtns + "</div>";
   h += '<div class="search-box"><label for="equip-search" class="sr-only">Search equipment</label>' +
     '<input type="search" id="equip-search" placeholder="Search item number or name…" autocomplete="off" value="' + esc(App.equipPageQuery || "") + '"></div>';
   h += '<div id="equip-list">' + equipListHTML() + "</div>";
@@ -1776,25 +2155,28 @@ function equipListHTML() {
   }).join("") || '<p class="empty">' + (words.length ? "No item matches “" + esc(q) + "”." : "No equipment yet — add some.") + "</p>");
 }
 function equipLoansHTML() {
+  // Loans (2026-11-29, owner's yes): Out or Returned, and whether the
+  // collateral was collected, with the one next action.
   var h = "<h2>Loans</h2>";
-  // Only the NEXT action for the loan's current state, with a hint so
-  // the state is clear — never the full lifecycle button row.
-  var LOAN_NEXT = {
-    "created": ["released", "Mark released", "Next: release the item to the borrower."],
-    "released": ["picked-up", "Mark picked up", "Next: borrower picks the item up."],
-    "picked-up": ["returned", "Mark returned", "Next: item is returned."],
-    "returned": ["closed", "Close loan", "Next: close the loan."]
-  };
-  h += Store.state.loans.length ? Store.state.loans.map(function (l) {
-    var it = Store.item(l.itemId);
-    var next = LOAN_NEXT[l.status];
-    var LOAN_LABEL = { "created": "Created", "released": "Released", "picked-up": "Picked up", "returned": "Returned", "closed": "Closed" };
-    return '<article class="card light item"><div class="item-head"><h3>' + (it && it.tag ? '<span class="eq-tag">' + esc(it.tag) + "</span> " : "") + "Loan — " + esc(it ? it.name : l.itemId) + " to " + esc(l.borrower) + '</h3><span class="badge">' + esc(LOAN_LABEL[l.status] || l.status) + "</span></div>" +
-      '<p class="muted">Loan agreed: ' + (l.loanAgreed ? "yes" : "no") + " · Created " + fmtDT(l.createdAt) + "</p>" +
-      '<p class="muted">' + (next ? next[2] : "Closed — nothing left to do.") + "</p>" +
-      (next ? '<button class="btn small secondary" data-action="loan-step" data-id="' + l.id + '" data-step="' + next[0] + '">' + next[1] + "</button>" : "") +
+  var out = Store.state.loans.filter(function (l) { return l.status === "out"; });
+  var back = Store.state.loans.filter(function (l) { return l.status !== "out"; });
+  var card = function (l) {
+    var it = Store.item(l.itemId), lc = Store.call(l.callId);
+    var isOut = l.status === "out";
+    var coll = (l.collateralCollected
+      ? '<p class="loan-coll ok">Collateral collected</p>'
+      : '<p class="loan-coll ' + (isOut ? "warn" : "") + '">No collateral collected</p>') +
+      (l.collateralNote ? '<p class="loan-note"><span>Collateral notes:</span> ' + esc(l.collateralNote) + "</p>" : "");
+    var notesBtn = l.collateralCollected ? '<button class="btn small secondary" data-action="loan-collateral" data-id="' + l.id + '">' + (l.collateralNote ? "Edit collateral notes" : "Add collateral notes") + "</button>" : "";
+    return '<article class="card light item loan"><div class="item-head"><h3>' + (it && it.tag ? '<span class="eq-tag">' + esc(it.tag) + "</span> " : "") +
+      "Loan — " + esc(it ? it.name : l.itemId) + " to " + esc(l.borrower) + '</h3><span class="badge ' + (isOut ? "eq-out" : "eq-ok") + '">' + (isOut ? "Out" : "Returned") + "</span></div>" +
+      '<p class="muted">' + (lc ? esc(lc.incident) + " · " : "") + "Out since " + fmtDT(l.createdAt) + (l.returnedAt ? " · Returned " + fmtDT(l.returnedAt) : "") + "</p>" + coll +
+      (isOut ? '<div class="btn-row">' + '<button class="btn small" data-action="loan-return" data-id="' + l.id + '">Mark returned</button>' +
+        (l.collateralCollected ? notesBtn : '<button class="btn small secondary" data-action="loan-collateral" data-id="' + l.id + '">Collateral collected</button>') + "</div>" : (notesBtn ? '<div class="btn-row">' + notesBtn + "</div>" : "")) +
       "</article>";
-  }).join("") : '<p class="empty">No loans yet.</p>';
+  };
+  h += out.length ? out.map(card).join("") : '<p class="empty">No items out on loan.</p>';
+  if (back.length) h += '<h3 class="eq-h">Returned</h3>' + back.slice(0, 10).map(card).join("");
   return h;
 }
 
@@ -1805,12 +2187,14 @@ function telLink(phone) {
 }
 
 function viewContacts() {
-  return "<h1>Contacts</h1><p class=\"muted\">Members see other members’ names and phone numbers.</p>" +
+  return "<h1>Contacts</h1>" +
     '<div class="table-scroll"><table><tr><th>Name</th><th>Role</th><th>Phone</th></tr>' +
     Store.state.users.map(function (u) { return "<tr><td>" + esc(u.name) + "</td><td>" + roleLabel(u.role) + (u.inventoryManager ? " + inventory" : "") + "</td><td>" + telLink(u.phone) + "</td></tr>"; }).join("") + "</table></div>";
 }
 
-function viewDashboard() {
+// Activity (2026-11-29, owner's yes): My stats, the calls report and
+// my past calls on one page instead of three.
+function viewActivity() {
   var me = Store.me();
   var now = Date.now(), month = 30 * 24 * 3600 * 1000;
   var inMonth = function (c) { return new Date(c.createdAt).getTime() > now - month; };
@@ -1819,7 +2203,7 @@ function viewDashboard() {
   var tile = function (n, label, note) {
     return '<div class="stat stat-big"><span class="stat-n">' + n + '</span><span class="stat-l">' + label + "</span>" + (note ? '<span class="stat-note">' + note + "</span>" : "") + "</div>";
   };
-  var h = "<h1>My stats</h1><div class=\"stats stats-2\">" +
+  var h = "<h1>Activity</h1><h2>My stats</h2><div class=\"stats stats-2\">" +
     tile(myCalls.length, "Calls I’m on") +
     tile(myCovered, "Covered by me (last 30 days)") + "</div>" +
     '<p class="muted">Covered means I responded and the call then closed.</p>';
@@ -1834,20 +2218,37 @@ function viewDashboard() {
       tile(coveredM, "Covered calls", (cmp === "same" ? "Same as" : (cmp === "up" ? "Up from" : "Down from")) + " the previous 30 days (" + prevCovered + ")") +
       tile(callsM.length, "Total calls") + "</div>";
   }
+  var mine = Store.state.calls.filter(function (c) { return c.status === "closed" && Store.isResponding(c, me.id); });
+  h += '<h2>My past calls</h2><div class="home-compact past-calls">' + (mine.length ? mine.map(function (c) { return homeRow(c, outcomeLabel(c.outcome), ""); }).join("")
+    : '<p class="empty">No closed calls you responded to yet.</p>') + "</div>";
+  if (Store.can("reports")) {
+    var closed = Store.state.calls.filter(function (c) { return c.status === "closed"; });
+    h += '<h2>Calls report</h2><button class="btn" data-action="export-csv">Download CSV</button>' +
+      '<div class="table-scroll"><table class="stack-narrow"><thead><tr><th>Incident</th><th>Date</th><th>Nature</th><th>Address</th><th>Outcome</th><th>Responders</th></tr></thead><tbody>' +
+      closed.map(function (c) { return "<tr><td data-label=\"Incident\">" + esc(c.incident) + "</td><td data-label=\"Date\">" + fmtDT(c.closedAt) + "</td><td data-label=\"Nature\">" + esc(c.nature) + "</td><td data-label=\"Address\">" + esc(c.address) + "</td><td data-label=\"Outcome\">" + esc(outcomeLabel(c.outcome)) + "</td><td data-label=\"Responders\">" + c.responders.map(function (r) { return userName(r.userId); }).join(", ") + "</td></tr>"; }).join("") + "</tbody></table></div>";
+  }
   return h;
 }
 
-function viewReports() {
-  var closed = Store.state.calls.filter(function (c) { return c.status === "closed"; });
-  var h = "<h1>Calls / incidents report</h1><p class=\"muted\">Coordinator and above only. Basic report in this version.</p>" +
-    '<button class="btn" data-action="export-csv">Download CSV</button>' +
-    '<div class="table-scroll"><table class="stack-narrow"><thead><tr><th>Incident</th><th>Date</th><th>Nature</th><th>Address</th><th>Outcome</th><th>Responders</th></tr></thead><tbody>' +
-    closed.map(function (c) { return "<tr><td data-label=\"Incident\">" + esc(c.incident) + "</td><td data-label=\"Date\">" + fmtDT(c.closedAt) + "</td><td data-label=\"Nature\">" + esc(c.nature) + "</td><td data-label=\"Address\">" + esc(c.address) + "</td><td data-label=\"Outcome\">" + esc(outcomeLabel(c.outcome)) + "</td><td data-label=\"Responders\">" + c.responders.map(function (r) { return userName(r.userId); }).join(", ") + "</td></tr>"; }).join("") + "</tbody></table></div>";
+// QR labels for the garage (2026-11-29): one sticker per item with its
+// QR code (holding just the item number) and the number in print.
+function viewLabels() {
+  var q = (App.equipPageQuery || "").trim().toLowerCase();
+  var words = q ? q.split(/\s+/) : [];
+  var list = Store.state.equipment.filter(function (e) { var t = ((e.tag || "") + " " + normCode(e.tag) + " " + e.name).toLowerCase(); return e.tag && words.every(function (w) { return t.indexOf(w) !== -1; }); })
+    .sort(function (a, b) { return String(a.tag).localeCompare(String(b.tag), undefined, { numeric: true }); });
+  var h = '<div class="labels-head"><h1>QR labels</h1><p class="muted">' + list.length + (list.length === 1 ? " label" : " labels") + (words.length ? " matching “" + esc(q) + "”" : "") +
+    ". Print on sticker paper and stick each on its item.</p>" +
+    '<div class="btn-row"><button class="btn" data-action="print-labels">' + ICONS.qr + "<span>Print</span></button>" +
+    '<button class="btn secondary" data-action="tab" data-tab="equipment">Back to equipment</button></div></div>';
+  h += '<div class="labels">' + list.map(function (e) {
+    return '<div class="label">' + QR.svg(e.tag, "QR code for " + esc(e.tag)) + '<div class="label-text"><strong>' + esc(e.tag) + "</strong><span>" + esc(e.name) + "</span></div></div>";
+  }).join("") + "</div>";
   return h;
 }
 
 function viewRequests() {
-  var h = "<h1>Hidden-data requests</h1><p class=\"muted\">A member may request the caller name + phone without responding, or after a call closes. Any dispatcher approves; the grant lasts 15 min, 30 min, 1 hr, or forever. Requests and grants are logged and visible to the coordinator.</p>";
+  var h = "<h1>Hidden-data requests</h1><p class=\"muted\">Members asking to see a caller’s name and number. Approve for a set time or deny.</p>";
   var pend = Store.state.hiddenRequests.filter(function (r) { return r.status === "pending"; });
   var done = Store.state.hiddenRequests.filter(function (r) { return r.status !== "pending"; });
   h += "<h2>Pending</h2>" + (pend.length ? pend.map(function (r) {
@@ -1864,23 +2265,10 @@ function viewRequests() {
   return h;
 }
 
-function viewHistory() {
-  var me = Store.me();
-  var mine = Store.state.calls.filter(function (c) { return c.status === "closed" && Store.isResponding(c, me.id); });
-  var h = "<h1>My call history</h1><p class=\"muted\">Your own past calls. Caller name and number stay hidden after close unless you responded to the call or have an approved grant.</p>";
-  h += mine.length ? mine.map(function (c) {
-    return '<article class="card light item"><h3>' + esc(c.incident) + " — " + esc(c.nature) + "</h3>" +
-      "<dl class=\"kv\"><dt>Date</dt><dd>" + fmtDT(c.closedAt) + "</dd><dt>Outcome</dt><dd>" + esc(outcomeLabel(c.outcome)) + "</dd>" +
-      "<dt>Caller</dt><dd>" + (Store.canSeeCaller(c, me.id) ? esc(c.callerName) + " — " + telLink(c.callerPhone) : "Hidden after close") + "</dd></dl>" +
-      '<button class="btn small" data-action="open-call" data-id="' + c.id + '">Open call</button></article>';
-  }).join("") : '<p class="empty">No closed calls you responded to yet.</p>';
-  return h;
-}
-
 /* ----- Manage tab ----- */
 function viewManage() {
   var s = Store.state;
-  var h = "<h1>Manage</h1><p class=\"muted\">Only the roles allowed to manage each thing see its section.</p>";
+  var h = "<h1>Manage</h1>";
   if (Store.can("manage-members")) {
     h += "<h2>Members</h2><button class=\"btn\" data-action=\"member-add\">Add member</button>" +
       '<div class="table-scroll"><table><tr><th>Name</th><th>Role</th><th>Phone</th><th></th></tr>' +
@@ -1899,12 +2287,14 @@ function viewManage() {
   if (Store.can("manage-addresses")) {
     h += "<h2>Saved addresses</h2><form id=\"address-add-form\"><label for=\"addr-new\">Add a saved address</label><input type=\"text\" id=\"addr-new\" name=\"address\"><div><button class=\"btn\" type=\"submit\">Add address</button></div></form>" +
       s.savedAddresses.map(function (a) {
-        return '<div class="card light row"><span class="row-text">' + esc(a) + "</span>" +
+        var an = Store.addressNote(a);
+        return '<div class="card light row"><span class="row-text">' + esc(a) + (an ? '<span class="addr-note">' + esc(an) + "</span>" : "") + "</span>" +
           ' <button class="btn small secondary" data-action="address-edit" data-addr="' + esc(a) + '">Edit</button>' +
+          ' <button class="btn small secondary" data-action="address-note" data-addr="' + esc(a) + '">' + (an ? "Edit note" : "Add note") + "</button>" +
           ' <button class="btn small danger" data-action="address-delete" data-addr="' + esc(a) + '">Delete</button>' +
           ' <button class="btn small secondary" data-action="exclude-address" data-addr="' + esc(a) + '">Exclude from history suggestions</button></div>';
       }).join("") || '<p class="empty">No saved addresses yet.</p>';
-    h += "<h3>Excluded from history suggestions</h3><p class=\"muted\">Excluded addresses keep their call records, stop being suggested from a caller’s phone-number history, and drive no history-based suggestions for any caller. Normal typeahead while typing is unaffected.</p>" +
+    h += "<h3>Excluded from history suggestions</h3><p class=\"muted\">Calls here stay on record but are never suggested.</p>" +
       (s.excludedAddresses.length ? s.excludedAddresses.map(function (a) {
         return '<div class="card light row"><span class="row-text">' + esc(a) + '</span> <button class="btn small secondary" data-action="unexclude-address" data-addr="' + esc(a) + '">Remove exclusion</button></div>';
       }).join("") : '<p class="empty">None excluded.</p>');
@@ -1928,7 +2318,7 @@ function viewData() {
   var me = Store.me();
   var canReset = Store.can("data-reset");
   return "<h1>My data</h1>" +
-    '<div class="attention"><strong>Test data only.</strong> This prototype runs on your own device with fake seed data. Do not enter real live-dispatch caller or member data here — use invented test data only. Nothing in this app is shared with anyone.</div>' +
+    '<div class="attention"><strong>Test data only.</strong> This prototype runs on your own device with fake seed data. Do not enter real live-dispatch caller or member data here — use invented test data only. Nothing in this app is shared with anyone. There is no server, so hiding caller details here does <em>not</em> prove they would be kept private on a real system.</div>' +
     "<h2>Your data vs the fake seed</h2><p>Everything you add or change in this app is stored in your browser (localStorage, keys starting <code>dispatch-mvp-</code>) and survives reloads. The fake seed is only the starting point.</p>" +
     '<button class="btn" data-action="data-export">Export my data (JSON download)</button>' +
     (canReset
@@ -1979,7 +2369,7 @@ function equipFormHTML(it) {
 // keep editing a draft.
 function captureNewCallDraft() {
   if (App.tab !== "new") return;
-  if (App.editingDraftId) { App.editingDraftId = null; App.pendingCall = null; return; }
+  if (App.editingDraftId || App.editingCallId) { App.editingDraftId = null; App.editingCallId = null; App.pendingCall = null; return; }
   // The Review summary is showing (submit set idemKey; only confirm
   // or Back-to-edit clears it): leaving now abandons the review, and
   // a manual trip back to New call starts a fresh form — the old rule
@@ -1990,12 +2380,13 @@ function captureNewCallDraft() {
   var fd = new FormData(f);
   var data = {
     nature: fd.get("nature") || "", address: (fd.get("address") || "").trim(), crossStreets: (fd.get("crossStreets") || "").trim(), vehicle: (fd.get("vehicle") || "").trim(),
+    vehicleColor: (fd.get("vehicleColor") || "").trim(), plate: (fd.get("plate") || "").trim(),
     callerName: (fd.get("callerName") || "").trim(), callerPhone: (fd.get("callerPhone") || "").trim(),
     notes: (fd.get("notes") || "").trim(), coordinates: (fd.get("coordinates") || "").trim(),
     mapsLink: (fd.get("mapsLink") || "").trim(), alertKind: fd.get("alertKind") || "normal",
     saveAddress: !!document.querySelector("#nc-save-addr") && document.querySelector("#nc-save-addr").checked
   };
-  var hasAny = ["nature", "address", "crossStreets", "vehicle", "callerName", "callerPhone", "notes", "coordinates", "mapsLink"].some(function (k) { return data[k]; });
+  var hasAny = ["nature", "address", "crossStreets", "vehicle", "vehicleColor", "plate", "callerName", "callerPhone", "notes", "coordinates", "mapsLink"].some(function (k) { return data[k]; });
   App.pendingCall = hasAny ? data : null;
 }
 
@@ -2041,6 +2432,7 @@ document.addEventListener("click", function (e) {
       App.tab = el.dataset.tab;
       render(); break;
     case "close-dialog": closeDialog(); break;
+    case "print-labels": window.print(); break;
     case "ask-yes": { var yes = App.pendingAsk; App.pendingAsk = null; closeDialog(); if (yes) yes(); break; }
     case "open-call": stopEquipScan(); c = Store.call(id); if (c) {
       // Drafts are dispatcher+ only (D1): a member must never open
@@ -2077,7 +2469,8 @@ document.addEventListener("click", function (e) {
     case "edit-draft": {
       c = Store.call(id);
       if (c && c.status === "draft" && Store.can("create-call")) {
-        App.pendingCall = { nature: c.nature, address: c.address, crossStreets: c.crossStreets || "", vehicle: c.vehicle, callerName: c.callerName,
+        App.pendingCall = { nature: c.nature, address: c.address, crossStreets: c.crossStreets || "", vehicle: c.vehicle,
+          vehicleColor: c.vehicleColor || "", plate: c.plate || "", callerName: c.callerName,
           callerPhone: c.callerPhone, notes: c.notes, coordinates: c.coordinates, mapsLink: c.mapsLink,
           alertKind: c.urgent ? "urgent" : (c.notify ? "normal" : "none"), saveAddress: false };
         App.editingDraftId = c.id; App.idemKey = null;
@@ -2132,7 +2525,50 @@ document.addEventListener("click", function (e) {
     // no data-id, so Store.call(undefined) is falsy and nothing extra
     // happens there.
     case "return-equipment": r = Store.returnEquipment(el.dataset.item); if (r.ok) toast("Equipment returned to stock."); else toastErr(r.error); render(); c = Store.call(el.dataset.id); if (c && r.ok && $("#dlg").open) openDialog(callDetailHTML(c)); break;
-    case "loan-step": r = Store.advanceLoan(id, el.dataset.step); if (r.ok) toast("Loan marked " + el.dataset.step + "."); else toastErr(r.error); render(); break;
+    case "loan-return": r = Store.returnLoan(id);
+      if (r.ok) toast(r.loan.collateralCollected ? "Returned. Give back the collateral" + (r.loan.collateralNote ? " (" + r.loan.collateralNote + ")" : "") + "." : "Returned to stock.");
+      else toastErr(r.error); render(); break;
+    case "loan-collateral": {
+      var ln0 = Store.state.loans.find(function (l) { return l.id === id; }); if (!ln0) break;
+      var had = ln0.collateralCollected;
+      askText(had ? "Collateral notes" : "Collateral collected", "Collateral notes: what was taken and how (optional)", ln0.collateralNote || "", had ? "Save notes" : "Mark collected", function (v) {
+        var rr = Store.setLoanCollateral(id, v); if (rr.ok) { toast(had ? "Collateral notes saved." : "Collateral marked as collected."); render(); } else dlgError(rr.error); return rr;
+      }, { multiline: true, placeholder: "e.g. $40 cash, collected by the responder at the scene" });
+      break;
+    }
+    case "edit-call": {
+      c = Store.call(id);
+      if (c && (c.status === "open" || c.status === "closed") && Store.can("create-call")) {
+        App.pendingCall = { nature: c.nature, address: c.address, crossStreets: c.crossStreets || "", vehicle: c.vehicle, vehicleColor: c.vehicleColor || "", plate: c.plate || "",
+          callerName: c.callerName, callerPhone: c.callerPhone, notes: c.notes, coordinates: c.coordinates, mapsLink: c.mapsLink,
+          alertKind: c.urgent ? "urgent" : "normal", saveAddress: false };
+        App.editingCallId = c.id; App.editingDraftId = null; App.idemKey = null;
+        App.tab = "new"; closeDialog(); render(); window.scrollTo(0, 0);
+      }
+      break;
+    }
+    case "flag-caller": {
+      c = Store.call(id); if (!c) break;
+      var f0 = Store.callerFlag(c.callerPhone);
+      askText(f0 ? "Edit caller flag" : "Flag this caller", "Note for dispatchers and responders (why, what to do)", f0 ? f0.note : "", "Save flag", function (v) {
+        var rr = Store.flagCaller(c.callerPhone, v);
+        if (rr.ok) { toast("Caller flagged."); render(); setTimeout(function () { openDialog(callDetailHTML(Store.call(id))); }, 0); } else dlgError(rr.error);
+        return rr;
+      });
+      break;
+    }
+    case "unflag-caller":
+      c = Store.call(id); if (!c) break;
+      r = Store.unflagCaller(c.callerPhone); if (r.ok) toast("Flag removed."); else toastErr(r.error); render(); openDialog(callDetailHTML(c)); break;
+    case "address-note": {
+      c = Store.call(id); var aAddr = c ? c.address : el.dataset.addr; if (!aAddr) break;
+      askText("Address note", "Note for " + aAddr + " (gate code, entrance, parking). Leave empty to remove it.", Store.addressNote(aAddr), "Save note", function (v) {
+        var rr = Store.setAddressNote(aAddr, v);
+        if (rr.ok) { toast(v.trim() ? "Address note saved." : "Address note removed."); render(); if (c) setTimeout(function () { openDialog(callDetailHTML(Store.call(c.id))); }, 0); } else dlgError(rr.error);
+        return rr;
+      });
+      break;
+    }
     case "eta-location": {
       var note = $("#eta-note"), etaInput = $("#eta");
       if (!navigator.geolocation) { note.textContent = "Location is not available in this browser — type your ETA manually."; break; }
@@ -2146,10 +2582,21 @@ document.addEventListener("click", function (e) {
       if (el.disabled) break; el.disabled = true;
       var data = App.pendingCall; if (!data) { toastErr("Nothing to confirm — fill in the call first."); break; }
       var payload = {
-        nature: data.nature, address: data.address, crossStreets: data.crossStreets, vehicle: data.vehicle, callerName: data.callerName,
+        nature: data.nature, address: data.address, crossStreets: data.crossStreets, vehicle: data.vehicle,
+        vehicleColor: data.vehicleColor, plate: data.plate, callerName: data.callerName,
         callerPhone: data.callerPhone, notes: data.notes, coordinates: data.coordinates, mapsLink: data.mapsLink,
         urgent: data.alertKind === "urgent", notify: data.alertKind !== "none", saveAddress: data.saveAddress
       };
+      if (App.editingCallId) {
+        var editedId = App.editingCallId;
+        r = Store.updateCall(editedId, payload);
+        if (r.ok) {
+          toast(r.unchanged ? "Nothing changed." : "Call updated.");
+          App.pendingCall = null; App.idemKey = null; App.editingCallId = null; App.tab = "calls"; render();
+          openDialog(callDetailHTML(Store.call(editedId)));
+        } else { toastErr(r.error); el.disabled = false; }
+        break;
+      }
       if (App.editingDraftId) {
         // Editing a draft: save back to the same draft, never a new call.
         r = Store.updateDraft(App.editingDraftId, payload, el.dataset.status);
@@ -2167,6 +2614,10 @@ document.addEventListener("click", function (e) {
       break;
     }
     case "cancel-summary": App.idemKey = null; render(); break; // pendingCall is kept — Back to edit prefills the form
+    case "cancel-edit-call": {
+      var backId = App.editingCallId; App.editingCallId = null; App.pendingCall = null; App.idemKey = null; App.tab = "calls"; render();
+      c = Store.call(backId); if (c) openDialog(callDetailHTML(c)); break;
+    }
     case "member-add": if (Store.can("manage-members")) openDialog(memberFormHTML(null)); break;
     case "member-edit": { var m = Store.user(id); if (m) openDialog(memberFormHTML(m)); break; }
     case "equip-add": if (Store.can("manage-inventory")) openDialog(equipFormHTML(null)); break;
@@ -2252,6 +2703,7 @@ document.addEventListener("submit", function (e) {
   if (f.id === "new-call-form") {
     var data = {
       nature: fd.get("nature"), address: (fd.get("address") || "").trim(), crossStreets: (fd.get("crossStreets") || "").trim(), vehicle: (fd.get("vehicle") || "").trim(),
+      vehicleColor: (fd.get("vehicleColor") || "").trim(), plate: (fd.get("plate") || "").trim(),
       callerName: (fd.get("callerName") || "").trim(), callerPhone: (fd.get("callerPhone") || "").trim(),
       notes: (fd.get("notes") || "").trim(), coordinates: (fd.get("coordinates") || "").trim(),
       mapsLink: (fd.get("mapsLink") || "").trim(), alertKind: fd.get("alertKind") || "normal",
@@ -2296,8 +2748,9 @@ document.addEventListener("submit", function (e) {
     return;
   }
   if (f.id === "loan-form") {
-    r = Store.createLoan(fd.get("itemId"), f.dataset.call, fd.get("borrower"), !!f.querySelector('[name="loanAgreed"]').checked);
-    if (r.ok) { toast("Loan created."); closeDialog(); render(); }
+    r = Store.createLoan(fd.get("itemId"), f.dataset.call, fd.get("borrower"), !!f.querySelector('[name="loanAgreed"]').checked,
+      !!f.querySelector('[name="collateral"]').checked, fd.get("collateralNote"));
+    if (r.ok) { toast(r.loan.collateralCollected ? "Loan created." : "Loan created. No collateral collected yet."); closeDialog(); render(); }
     else dlgError(r.error, f);
     return;
   }
@@ -2357,6 +2810,9 @@ document.addEventListener("input", function (e) {
   if (e.target.id !== "nc-address" && e.target.id !== "nc-phone") return;
   var addr = ($("#nc-address") || {}).value || "";
   var phone = ($("#nc-phone") || {}).value || "";
+  var exceptId = App.editingCallId || App.editingDraftId || null;
+  var noteBox = $("#nc-addr-note"); if (noteBox) noteBox.innerHTML = addrNoteHint(addr.trim());
+  var callerBox = $("#nc-caller-hint"); if (callerBox) callerBox.innerHTML = callerHint(phone, exceptId);
   var box = $("#nc-suggest"); if (!box) return;
   var sugg = Store.historySuggestions(addr, phone);
   if (!sugg.length || !addr) { box.innerHTML = ""; return; }
@@ -2374,6 +2830,7 @@ document.addEventListener("click", function (e) {
   // field, then the box clears — the suggestion is consumed.
   var addr = $("#nc-address"); if (addr) addr.value = b.dataset.suggest;
   var box = $("#nc-suggest"); if (box) box.innerHTML = "";
+  var noteBox = $("#nc-addr-note"); if (noteBox) noteBox.innerHTML = addrNoteHint(b.dataset.suggest);
   toast("Suggestion applied: " + b.dataset.suggest);
 });
 

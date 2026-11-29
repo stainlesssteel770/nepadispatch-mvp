@@ -46,12 +46,14 @@ window.DISPATCH_SEED = {
     { id: "e14", tag: "EQ-602", name: "Spare tire (loan)", kind: "loan-only", status: "in-stock", callId: null, checkedOutBy: null }
   ],
   loans: [
-    { id: "l1", itemId: "e6", callId: "c4", borrower: "Dana Demo", loanAgreed: true, status: "picked-up", createdAt: "2026-11-10T10:00:00" }
+    { id: "l1", itemId: "e6", callId: "c4", borrower: "Dana Demo", loanAgreed: true, status: "out", createdAt: "2026-11-10T10:00:00",
+      collateralCollected: true, collateralNote: "$40 cash deposit (fake)", returnedAt: null }
   ],
   calls: [
     {
       id: "c1", incident: "INC-1042", nature: "Flat Tire", status: "open",
       address: "100 Main St, Kingston, PA", crossStreets: "Near Main St & Union St", vehicle: "Honda Accord",
+      vehicleColor: "Silver", plate: "ABC-1234",
       callerName: "Avi Demo", callerPhone: "555-0101",
       notes: "Front right tire flat, spare in trunk.",
       coordinates: "", mapsLink: "", urgent: false, notify: true,
@@ -62,6 +64,7 @@ window.DISPATCH_SEED = {
     {
       id: "c2", incident: "INC-1043", nature: "Dead Battery / Jump Start", status: "open",
       address: "45 Market St, Wilkes-Barre, PA", crossStreets: "Between Market St & River St", vehicle: "Toyota Camry",
+      vehicleColor: "Blue", plate: "XYZ-5678",
       callerName: "Ben Demo", callerPhone: "555-0102",
       notes: "Car will not start, lights dim.",
       coordinates: "", mapsLink: "", urgent: true, notify: true,
@@ -90,13 +93,21 @@ window.DISPATCH_SEED = {
     {
       id: "c5", incident: "INC-1038", nature: "Flat Tire", status: "closed",
       address: "100 Main St, Kingston, PA", vehicle: "Chevy Malibu",
-      callerName: "Eli Demo", callerPhone: "555-0105",
+      callerName: "Avi Demo", callerPhone: "555-0101",
       notes: "Caller cancelled before anyone arrived.",
       coordinates: "", mapsLink: "", urgent: false, notify: true,
       createdAt: "2026-11-09T18:00:00", closedAt: "2026-11-09T18:20:00", outcome: "Cancelled",
       responders: [], backupNeeded: false, equipmentOut: []
     }
   ],
+  // Flagged callers (phone digits) and notes saved with an address.
+  // Fake notes for testing only.
+  flaggedCallers: [
+    { phone: "5550104", note: "Fake flag for testing: confirm the exact spot by phone before sending anyone.", by: "u-coord", at: "2026-11-10T10:30:00" }
+  ],
+  addressNotes: {
+    "45 Market St, Wilkes-Barre, PA": "Fake note: the lot entrance is on River St, gate code 1234."
+  },
   hiddenRequests: [
     { id: "r1", callId: "c4", requesterId: "u-m2", fields: ["name", "phone"], status: "approved", durationMinutes: 60, approvedBy: "u-disp", approvedAt: "2026-11-10T10:00:00", expiresAt: "2026-11-10T11:00:00" }
   ],

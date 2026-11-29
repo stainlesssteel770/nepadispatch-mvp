@@ -1122,3 +1122,47 @@ dialog::backdrop { background: rgba(10, 12, 16, .4); backdrop-filter: blur(3px);
 .home-row-meta.draft { color: var(--mute); }
 .home-staff .stats { margin-bottom: 4px; }
 .home-staff .home-all { margin-top: 16px; }
+
+/* Review batch — 2026-11-29: edit call, timeline, flagged/repeat
+   callers, address notes, vehicle colour/plate, loans, QR labels. */
+#view > .warn, .warn { margin: 0 0 12px; padding: 10px 12px; border-radius: 12px; background: var(--amber-tint, light-dark(#fff7e0, #3a2f12)); color: light-dark(#6b4a00, #f3d58c); font-size: .85rem; font-weight: 600; text-align: left; border: 0; }
+.flag-warn { margin: 10px 0; padding: 10px 12px; border-radius: 12px; background: light-dark(#fdecea, #3b1d1b); color: light-dark(#8a1c14, #ffb4ad); font-size: .92rem; line-height: 1.4; }
+.addr-note { display: block; margin-top: 4px; font-size: .88rem; color: light-dark(#7a5300, #f3c969); font-weight: 600; }
+p.addr-note { margin: 6px 0 0; }
+.repeat-caller { display: block; margin-top: 4px; font-size: .85rem; color: var(--mute); }
+p.repeat-caller { margin: 6px 0 0; }
+.field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.field-row > div { min-width: 0; }
+.detail-edit { margin: 12px 0 4px; }
+.detail-edit .btn { min-height: 48px; }
+.detail-edit .btn svg { width: 18px; height: 18px; }
+.timeline { list-style: none; margin: 4px 0 0; padding: 0 0 0 14px; border-left: 2px solid color-mix(in srgb, var(--mute) 30%, transparent); }
+.timeline li { position: relative; padding: 0 0 12px 12px; font-size: .9rem; line-height: 1.35; }
+.timeline li::before { content: ""; position: absolute; left: -21px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: var(--blue); }
+.timeline li:last-child { padding-bottom: 0; }
+.tl-at { display: block; font-size: .78rem; color: var(--mute); }
+.tl-text { color: var(--ink); }
+.tl-by { color: var(--mute); }
+.loan-coll { margin: 6px 0; font-size: .9rem; font-weight: 600; }
+.loan-coll.ok { color: var(--green); }
+.loan-coll.warn { color: var(--red); background: none; padding: 0; }
+.loan-note { margin: 4px 0 6px; font-size: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.loan-note span { font-weight: 600; }
+#ask-form textarea { min-height: 96px; }
+textarea { font-family: inherit; line-height: 1.4; }
+.past-calls { margin-bottom: 8px; }
+.labels-head .btn svg, .btn-row .btn svg { width: 18px; height: 18px; }
+.labels { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin-top: 14px; }
+.label { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px; border-radius: 14px; background: #fff; color: #000; border: 1px solid #d8d8d8; break-inside: avoid; page-break-inside: avoid; }
+.label .qr { width: 120px; height: 120px; display: block; }
+.label-text { text-align: center; line-height: 1.25; }
+.label-text strong { display: block; font: 700 16px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.label-text span { font-size: 12px; }
+@media print {
+  header, nav#tabs, #menu, #menu-backdrop, #banner, .alert-banner, #toast, .labels-head, dialog { display: none !important; }
+  body { background: #fff !important; padding: 0 !important; }
+  main, #view { padding: 0 !important; margin: 0 !important; }
+  .labels { grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 0; }
+  .label { border: 1px dashed #999; border-radius: 6px; min-width: 0; }
+  .label .qr { width: 100%; max-width: 120px; height: auto; }
+}

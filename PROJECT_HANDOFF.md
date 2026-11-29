@@ -46,7 +46,7 @@ Fix 8 — footer spacing (UI/UX test v2, Finding 9, sev 1; owner-approved 2026-1
 
 Polish pass 2 (review + redesign, 2026-11-25): full review, broken/rough flows fixed, and a cleaner mobile-first look on top of the existing layout. Card colour meanings, labels and every settled owner decision unchanged. MERGED to main 2026-11-25 (PR #1, commit 96f46ae) and live-verified; `?v=20261125-polish`, 292/292 smoke checks; also adds on-scene status and Calls search. See "Polish pass 2 — 2026-11-25" below.
 
-New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261129-equip`, 314/314 smoke checks. See "New look — 2026-11-29" and "Equipment picker + staff Home — 2026-11-29" below.
+New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261129-review`, 338/338 smoke checks. See "New look — 2026-11-29", "Equipment picker + staff Home — 2026-11-29" and "Review batch — 2026-11-29" below.
 
 ## Architecture
 
@@ -96,11 +96,18 @@ Plain HTML/CSS/JS, no build step, no framework, no network calls.
 - `calls[]`: `{id, incident, nature, status (open|draft|closed),
   address, vehicle, callerName, callerPhone, notes, coordinates,
   mapsLink, urgent, notify, createdAt, closedAt, outcome,
-  responders[{userId, eta, at}], backupNeeded, equipmentOut[], idemKey}`.
-- `equipment[]`: `{id, name, kind (call-only|loan-only),
+  responders[{userId, eta, at}], backupNeeded, equipmentOut[], idemKey,
+  vehicleColor, plate, events[{at, by, text}]}` (colour, plate and the
+  timeline added 2026-11-29; older saved calls get a timeline rebuilt
+  from their times on load).
+- `equipment[]`: `{id, tag (EQ-xxx, unique), name, kind (call-only|loan-only),
   status (in-stock|out-on-call|out-on-loan), callId, checkedOutBy}`.
 - `loans[]`: `{id, itemId, callId, borrower, loanAgreed, status
-  (created|released|picked-up|returned|closed), createdAt}`.
+  (out|returned), createdAt, returnedAt, collateralCollected,
+  collateralNote}` (two states since 2026-11-29; older five-step loans
+  map across on load).
+- `flaggedCallers[]`: `{phone (digits only), note, by, at}`.
+- `addressNotes{}`: address → note.
 - `fleet[]`: `{id, name, active}`.
 - `savedAddresses[]`, `excludedAddresses[]`, `callNatures[]`.
 - `hiddenRequests[]`: `{id, callId, requesterId, fields, status
@@ -119,8 +126,10 @@ call, requestable by members on the call or dispatcher, clearable by
 either. No member unrespond exists.
 
 Equipment: In stock →(checkout on an open call)→ Out on call →(return)→
-In stock. Loan: Created (loan-agreed checkbox) → Released → Picked up →
-Returned → Closed. One active checkout per item, checked in the Store.
+In stock. Loan: Out (loan-agreed checkbox, collateral collected or not,
+collateral notes) → Returned (item back in stock). Superseded
+2026-11-29: the old Created → Released → Picked up → Returned → Closed
+steps. One active checkout per item, checked in the Store.
 
 Hidden data: member requests name+phone (callback-number-only while a
 call is open) → any dispatcher approves with a duration (15 min /
@@ -202,6 +211,8 @@ localStorage, with “Reset to fake seed data”, “Clear all my data”
 **Added 2026-11-23 (owner answers to the UI/UX test v2 open questions):** Q1-A — reopening a call restores the backup request too; close-clears-backup is a BUG, not intended (reopen is settled to restore state as it was). To be fixed as its own item (Batch A). Q2-B — the checkmark button label changes from "Correct" to "Close" (checkmark kept); the confirm toast still asks the outcome (Corrected / Not corrected / Cancelled). To be fixed as its own item (Batch A). Q3 — the builder's 390px browser measurements are enough; no real-phone re-check of the Decided log / first-card top / Home height is needed before calling the fixes done.
 
 **Added 2026-11-25 (owner said yes to two new features):** On-scene status — a responder taps "I’m on scene" on the call sheet (undo: "Not on scene yet"); a dispatcher/coordinator can mark or undo any responder. The pill then reads "PA-05 · On scene" (card colours unchanged), the sheet shows "On scene since …", and each change is logged. ETA itself is still not editable. Calls search — one box on the Calls tab matching incident, address, town, nature, vehicle, notes, status/outcome, responder names and unit codes; caller name/number are searchable only for users who can see them, so search never reveals a hidden caller (UI-only, like every rule here).
+
+**Added 2026-11-29, review batch (owner's yes to each item):** dispatchers can edit a call, open or closed (making an open call urgent alerts everyone again); every call has a timeline; repeat callers show their earlier calls; flagged callers show a warning (only to people who can see the caller); calls take car colour and plate; addresses can carry a note; equipment QR labels print from the Equipment page; loans are just Out or Returned, with a Collateral collected check and a Collateral notes box (how and what was collected); My stats, Reports and My history are one Activity page; the test-data warning shows in the header tag, on New call and on My data (banner and footer removed); page intros are shorter. See "Review batch — 2026-11-29".
 
 **Added 2026-11-29 (owner asks):** Equipment goes on a call by its own item number: the call sheet opens a picker to type the number, search, or scan the item's QR code (where the phone's browser supports it), instead of a button per item; each item has a unique number shown on the Equipment page. Dispatcher / coordinator / super-admin Home is a short summary of rows like the member Home; full cards stay on Calls. See "Equipment picker + staff Home — 2026-11-29".
 
@@ -2321,3 +2332,75 @@ the full cards to Calls".
 
 ### Asset version
 `20261129-equip` (sw.js cache name and every `?v=` in index.html).
+
+## Review batch — 2026-11-29
+
+The owner asked for a review of what was missing and what was
+overcomplicated, then said yes to every item (2026-11-29). ON BRANCH
+`redesign/new-look`, NOT merged.
+
+### Missing pieces added
+1. **Edit a call** (dispatcher, coordinator, super-admin; open or
+   closed). Edit call on the sheet opens New call filled in ("Edit
+   INC-x"), then Review changes, then Save changes. Same checks as a
+   new call. The change is written on the timeline ("Edited: plate,
+   notes"). An open call made urgent sends a new "Now URGENT" alert;
+   an open call's priority is Normal or Urgent only. Nothing changed
+   says so. `Store.updateCall`.
+2. **Timeline** on every call sheet: put out, responded, added,
+   on scene, backup, equipment, loans, collateral, edits, closed,
+   reopened, with who did it. `Store.ev`.
+3. **Repeat and flagged callers.** The caller row says "Called once
+   before: INC-1038 (Nov 9)". Staff can Flag this caller with a note;
+   the sheet and New call show "Flagged caller." with the note.
+   Flags follow the caller privacy rule: only people who can see
+   the caller see the flag. Matching is by phone digits.
+4. **Car colour and plate** on New call, the review, the sheet
+   ("Silver Honda Accord · plate ABC-1234"), the card and search.
+   **Address notes** (gate codes, entrances) show under the address
+   on the sheet and as you type on New call; set from the call
+   sheet or Manage → Saved addresses; they follow an address edit.
+5. **Printable QR labels**: Equipment → Print QR labels shows one
+   label per item (QR code with the item number, plus the name);
+   Print lays them out 4 per row. The QR encoder is built in (no
+   library, no network); checked with a real QR reader.
+
+### Simplified
+1. **Loans are Out or Returned**, with a Collateral collected check
+   and a **Collateral notes** box (owner, 2026-11-29: "we need to
+   have a spot to verify if the collateral was collected or not",
+   then "add a spot to mark how the collateral was collected. A
+   notes box essentially"). The loan form has the check and the
+   notes box; an Out loan without collateral has a Collateral
+   collected button; once collected, Edit collateral notes (also on
+   returned loans). Mark returned reminds you to give the collateral
+   back.
+2. **Activity** replaces My stats, Reports and My history: my
+   stats, org stats (for roles that had them), my past calls, and
+   the calls report with CSV export for roles that had Reports.
+   Old links open Activity.
+3. **The test-data warning shows once per place**: the header tag
+   ("PROTOTYPE — FAKE DATA ONLY"), New call (not when editing) and
+   My data (which also says nothing here is enforced on a server).
+   The banner under the header and the footer are gone. The AGENTS
+   rule "the warning in the app and README stays" still holds.
+4. **Shorter intros**: Calls, Manage and Contacts lost theirs;
+   Requests and Equipment are one line.
+
+### Tests — 338/338
+- Updated for the batch: menu items (Activity), loans (15), past
+  calls on Activity (19-4), layout checks now measure to the tab bar
+  instead of the footer (20e, 20f, 30, 31a), warning check reads the
+  header tag.
+- New section 36 (23 checks): edit call (form, review, same call,
+  timeline entry, urgent re-alert, no-change, closed call, hidden
+  from members), timeline from seed, colour and plate, repeat
+  caller, flag shown and hidden, flag and unflag, address note on
+  the sheet and New call, search by plate, Manage note buttons, QR
+  labels (14 labels, Print, print style), Activity for staff and
+  members, collateral notes box and editing.
+- Found by the new checks and fixed: the QR labels page bounced back
+  to Home because it isn't a tab.
+
+### Asset version
+`20261129-review` (sw.js cache name and every `?v=` in index.html).
