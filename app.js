@@ -244,6 +244,29 @@ function backfillSeedUnits(state) {
   });
   return changed;
 }
+// Item numbers (2026-11-29): every equipment item carries its own
+// number ("tag", e.g. EQ-101), the one on its label / QR code. Stored
+// items from before this get their seed number, or the next free one.
+function nextEquipTag(list) {
+  var max = 800;
+  (list || []).forEach(function (e) { var m = /^EQ-(\d+)$/.exec(e.tag || ""); if (m) max = Math.max(max, Number(m[1])); });
+  return "EQ-" + (max + 1);
+}
+function backfillEquipTags(state) {
+  var changed = false;
+  var seedTags = {};
+  ((window.DISPATCH_SEED || {}).equipment || []).forEach(function (e) { seedTags[e.id] = e.tag; });
+  var used = {};
+  (state.equipment || []).forEach(function (e) { if (e.tag) used[e.tag] = true; });
+  (state.equipment || []).forEach(function (e) {
+    if (e.tag) return;
+    var t = seedTags[e.id] && !used[seedTags[e.id]] ? seedTags[e.id] : nextEquipTag(state.equipment);
+    e.tag = t; used[t] = true; changed = true;
+  });
+  return changed;
+}
+// "eq-101", "EQ 101", "101" and the item id all find EQ-101.
+function normCode(s) { return String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); }
 var Store = {
   state: null,
   load: function () {
@@ -265,7 +288,8 @@ var Store = {
         // predate the unit field (pass 5): a stored record with NO
         // `unit` property gets its seed code; a stored empty string
         // (deliberately cleared) is left alone.
-        if (backfillSeedUnits(this.state)) this.save();
+        var unitsFilled = backfillSeedUnits(this.state);
+        if (backfillEquipTags(this.state) || unitsFilled) this.save();
         return;
       }
     } catch (e) { /* corrupted storage: fall through to seed */ }
@@ -308,6 +332,7 @@ var Store = {
     }
     data.usedKeys = data.usedKeys || [];
     backfillSeedUnits(data); // same pre-unit migration as Store.load
+    backfillEquipTags(data);
     this.state = data; this.save();
     return { ok: true };
   },
@@ -316,6 +341,15 @@ var Store = {
   me: function () { return this.user(this.state.currentUserId) || this.state.users[0]; },
   call: function (id) { return this.state.calls.find(function (c) { return c.id === id; }); },
   item: function (id) { return this.state.equipment.find(function (e) { return e.id === id; }); },
+  // Find one item by what was typed or scanned: its item number
+  // (any case, with or without "EQ-" and spaces) or its id.
+  itemByCode: function (code) {
+    var n = normCode(code); if (!n) return null;
+    return this.state.equipment.find(function (e) {
+      var t = normCode(e.tag);
+      return t === n || t === "EQ" + n || normCode(e.id) === n;
+    }) || null;
+  },
 
   /* ----- permissions (decided rules; UI-enforced only in this prototype) ----- */
   can: function (action) {
@@ -597,8 +631,8 @@ var Store = {
     if (it.kind === "loan-only") return { ok: false, error: it.name + " is loan-only — use the loan flow, not a call checkout." };
     it.status = "out-on-call"; it.callId = c.id; it.checkedOutBy = this.me().id;
     c.equipmentOut.push(it.id);
-    this.log(it.name + " checked out on " + c.incident + " by " + this.me().name); this.save();
-    return { ok: true };
+    this.log((it.tag ? it.tag + " " : "") + it.name + " checked out on " + c.incident + " by " + this.me().name); this.save();
+    return { ok: true, item: it };
   },
   returnEquipment: function (itemId) {
     var it = this.item(itemId); if (!it) return { ok: false, error: "Item not found." };
@@ -710,12 +744,19 @@ var Store = {
   addEquipment: function (name, kind) {
     if (!name || !name.trim()) return { ok: false, error: "Item name is required." };
     if (kind !== "call-only" && kind !== "loan-only") return { ok: false, error: "Pick call-only or loan-only." };
-    var it = { id: uid("e"), name: name.trim(), kind: kind, status: "in-stock", callId: null, checkedOutBy: null };
+    var it = { id: uid("e"), tag: nextEquipTag(this.state.equipment), name: name.trim(), kind: kind, status: "in-stock", callId: null, checkedOutBy: null };
     this.state.equipment.push(it); this.save(); return { ok: true, item: it };
   },
-  editEquipment: function (id, name, kind) {
+  editEquipment: function (id, name, kind, tag) {
     var it = this.item(id); if (!it) return { ok: false, error: "Item not found." };
     if (!name || !name.trim()) return { ok: false, error: "Item name is required." };
+    if (tag !== undefined && tag !== null) {
+      tag = String(tag).trim().toUpperCase();
+      if (!tag) return { ok: false, error: "Item number is required." };
+      var clash = this.state.equipment.find(function (e) { return e.id !== id && normCode(e.tag) === normCode(tag); });
+      if (clash) return { ok: false, error: "Item number " + tag + " is already used by " + clash.name + "." };
+      it.tag = tag;
+    }
     it.name = name.trim(); it.kind = kind; this.save(); return { ok: true };
   },
 
@@ -770,6 +811,7 @@ var ICONS = {
   chart: svg('<line x1="12" y1="20" x2="12" y2="10"/><line x1="18" y1="20" x2="18" y2="4"/><line x1="6" y1="20" x2="6" y2="16"/>'),
   file: svg('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>'),
   clock: svg('<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>'),
+  scan: svg('<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="7" y="7" width="4" height="4"/><rect x="13" y="13" width="4" height="4"/><path d="M13 7h4v4"/><path d="M7 13v4h4"/>'),
   database: svg('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>')
 };
 // Bottom tab bar icons (icons + labels). Keys are tab ids.
@@ -1339,6 +1381,120 @@ function newCallSummary(data) {
 }
 
 /* ----- add-member picker (dispatcher/coordinator assigns a member) ----- */
+// Equipment label: "EQ-102 · Jump starter pack".
+function equipLabel(it) { return it ? (it.tag ? it.tag + " · " : "") + it.name : ""; }
+// Why an item can't go on a call right now (null when it can).
+function equipBlocked(it) {
+  if (it.kind === "loan-only") return "Loan item — use Loan an item to the caller on the call.";
+  if (it.status === "out-on-call") { var oc = it.callId ? Store.call(it.callId) : null; return "Already out on " + (oc ? oc.incident : "a call") + "."; }
+  if (it.status === "out-on-loan") return "Out on loan.";
+  if (it.status !== "in-stock") return "Not in stock.";
+  return null;
+}
+// Equipment picker (2026-11-29): replaces the call sheet's body (one
+// dialog at a time). Type or scan an item number to put that exact
+// item on the call, or search by name or number and tap Add.
+var EQUIP_PICKER_MAX = 8;
+function equipPickerHTML(c) {
+  var canScan = !!(window.BarcodeDetector && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  var h = '<p class="detail-kicker">' + esc(c.incident) + " · " + esc(c.nature) + "</p><h2>Add equipment</h2>";
+  h += '<form id="equip-code-form" data-call="' + c.id + '" novalidate>' +
+    '<label for="eq-code">Item number or name</label>' +
+    '<div class="eq-code-row"><input type="text" id="eq-code" name="code" placeholder="e.g. EQ-102 or jump" autocomplete="off" autocapitalize="characters" enterkeyhint="go" value="' + esc(App.equipQuery || "") + '">' +
+    '<button class="btn" type="submit">Add</button></div>' +
+    '<div id="dlg-error" class="dlg-error" role="alert" hidden></div></form>';
+  if (canScan) {
+    h += '<button type="button" class="btn secondary btn-block" data-action="equip-scan" data-id="' + c.id + '">' + ICONS.scan + "<span>Scan QR code</span></button>" +
+      '<div id="eq-scan" class="eq-scan" hidden><video id="eq-video" playsinline muted></video><p class="muted" id="eq-scan-note">Point the camera at the item’s QR code.</p>' +
+      '<button type="button" class="btn secondary btn-block" data-action="equip-scan-stop">Stop scanning</button></div>';
+  }
+  h += '<div id="eq-results">' + equipResultsHTML(c) + "</div>";
+  h += '<div class="dlg-foot"><button class="btn secondary btn-block" data-action="open-call" data-id="' + c.id + '">Back to the call</button></div>';
+  return h;
+}
+function equipResultsHTML(c) {
+  var q = (App.equipQuery || "").trim().toLowerCase();
+  var words = q ? q.split(/\s+/) : [];
+  var hit = function (e) { var t = ((e.tag || "") + " " + normCode(e.tag) + " " + e.name).toLowerCase(); return words.every(function (w) { return t.indexOf(w) !== -1; }); };
+  var all = Store.state.equipment.slice().sort(function (a, b) { return String(a.tag).localeCompare(String(b.tag), undefined, { numeric: true }); });
+  var ready = all.filter(function (e) { return !equipBlocked(e) && hit(e); });
+  var h = '<h3 class="eq-h">' + (q ? (ready.length ? ready.length + " in stock match" : "Nothing in stock matches") : "In stock") + "</h3>";
+  h += ready.slice(0, EQUIP_PICKER_MAX).map(function (e) {
+    return '<div class="eq-row"><span class="eq-tag">' + esc(e.tag || "") + '</span><span class="eq-name">' + esc(e.name) + "</span>" +
+      '<button class="btn small" data-action="checkout" data-item="' + e.id + '" data-id="' + c.id + '" aria-label="Add ' + esc(equipLabel(e)) + ' to this call">Add</button></div>';
+  }).join("");
+  if (ready.length > EQUIP_PICKER_MAX) h += '<p class="muted">Showing ' + EQUIP_PICKER_MAX + " of " + ready.length + ". Type more of the name or number to narrow it.</p>";
+  if (q) {
+    var busy = all.filter(function (e) { return equipBlocked(e) && hit(e); }).slice(0, 4);
+    if (busy.length) h += '<h3 class="eq-h">Not available</h3>' + busy.map(function (e) {
+      return '<div class="eq-row eq-busy"><span class="eq-tag">' + esc(e.tag || "") + '</span><span class="eq-name">' + esc(e.name) + '<span class="muted">' + esc(equipBlocked(e)) + "</span></span></div>";
+    }).join("");
+  }
+  return h;
+}
+// Typed or scanned code: an exact item number puts that item on the
+// call; otherwise one search match is enough; otherwise say why not.
+function addEquipByCode(callId, code) {
+  var c = Store.call(callId); if (!c) return;
+  var it = Store.itemByCode(code);
+  if (!it) {
+    App.equipQuery = String(code || "");
+    var res = $("#eq-results"); if (res) res.innerHTML = equipResultsHTML(c);
+    var only = Store.state.equipment.filter(function (e) { return !equipBlocked(e); }).filter(function (e) {
+      var t = ((e.tag || "") + " " + e.name).toLowerCase();
+      return App.equipQuery.trim().toLowerCase().split(/\s+/).every(function (w) { return w && t.indexOf(w) !== -1; });
+    });
+    if (only.length === 1) it = only[0];
+    else { dlgError(App.equipQuery.trim() ? "No item number " + App.equipQuery.trim() + ". Pick one from the list, or check the label." : "Type an item number or a name first."); return; }
+  }
+  var why = equipBlocked(it);
+  if (why) { dlgError(equipLabel(it) + ": " + why); return; }
+  var r = Store.checkoutEquipment(it.id, c.id);
+  if (!r.ok) { dlgError(r.error); return; }
+  stopEquipScan();
+  toast(equipLabel(it) + " is now on this call.");
+  render(); openDialog(callDetailHTML(Store.call(c.id)));
+}
+// QR scanning uses the browser's own BarcodeDetector (Chrome on
+// Android has it; iPhone Safari does not, so the button is hidden
+// there and typing the number works the same). No library, no network.
+var eqScan = { stream: null, timer: null };
+function stopEquipScan() {
+  if (eqScan.timer) { clearTimeout(eqScan.timer); eqScan.timer = null; }
+  if (eqScan.stream) { eqScan.stream.getTracks().forEach(function (t) { t.stop(); }); eqScan.stream = null; }
+  var box = $("#eq-scan"); if (box) box.hidden = true;
+}
+function startEquipScan() {
+  var form = $("#equip-code-form"), box = $("#eq-scan"), video = $("#eq-video"), note = $("#eq-scan-note");
+  if (!form || !box || !video || !window.BarcodeDetector) return;
+  var callId = form.dataset.call;
+  var detector;
+  try { detector = new window.BarcodeDetector({ formats: ["qr_code"] }); } catch (e) { dlgError("This phone can’t read QR codes here. Type the item number instead."); return; }
+  box.hidden = false; note.textContent = "Point the camera at the item’s QR code.";
+  navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false }).then(function (stream) {
+    if (box.hidden || !document.contains(video)) { stream.getTracks().forEach(function (t) { t.stop(); }); return; }
+    eqScan.stream = stream; video.srcObject = stream;
+    return video.play().then(function () {
+      var tick = function () {
+        if (!eqScan.stream) return;
+        detector.detect(video).then(function (codes) {
+          if (!eqScan.stream) return;
+          if (codes && codes.length && codes[0].rawValue) {
+            var val = codes[0].rawValue.trim();
+            var input = $("#eq-code"); if (input) input.value = val;
+            stopEquipScan();
+            addEquipByCode(callId, val);
+          } else eqScan.timer = setTimeout(tick, 250);
+        }).catch(function () { eqScan.timer = setTimeout(tick, 400); });
+      };
+      tick();
+    });
+  }).catch(function () {
+    stopEquipScan();
+    dlgError("Camera not available or not allowed. Type the item number instead.");
+  });
+}
+
 function assignPickerHTML(c) {
   var eligible = Store.state.users.filter(function (u) {
     return (u.role === "member" || u.role === "coordinator") && !Store.isResponding(c, u.id);
@@ -1481,7 +1637,7 @@ function callDetailHTML(c) {
   else {
     equipOutHTML = c.equipmentOut.map(function (id) {
       var it = Store.item(id);
-      var name = it ? esc(it.name) : esc(id);
+      var name = it ? esc(equipLabel(it)) : esc(id);
       var btn = (c.status === "open" && Store.can("close"))
         ? '<button class="btn small equip-return" data-action="return-equipment" data-item="' + id + '" data-id="' + c.id + '">Mark returned</button>'
         : "";
@@ -1537,10 +1693,14 @@ function callDetailHTML(c) {
     }
     if (people) h += '<section class="detail-sec"><h3>People</h3><div class="btn-row">' + people + "</div></section>";
     if (responding || Store.can("create-call")) {
-      var useBtns = Store.state.equipment.filter(function (e) { return e.kind === "call-only" && e.status === "in-stock"; }).map(function (e) {
-        return '<button class="btn secondary small" data-action="checkout" data-item="' + e.id + '" data-id="' + c.id + '">Use ' + esc(e.name) + "</button>";
-      }).join("");
-      h += '<section class="detail-sec"><h3>Equipment on this call</h3>' + (useBtns ? '<div class="btn-row">' + useBtns + "</div>" : '<p class="muted">No call equipment in stock right now.</p>');
+      // Equipment comes from the garage by item number (2026-11-29):
+      // one button opens the picker (search, type a number, or scan
+      // its QR code) instead of a button per item.
+      var inStock = Store.state.equipment.filter(function (e) { return e.kind === "call-only" && e.status === "in-stock"; }).length;
+      h += '<section class="detail-sec"><h3>Equipment on this call</h3>' + (inStock
+        ? '<button class="btn secondary btn-block" data-action="equip-picker" data-id="' + c.id + '">' + ICONS.wrench + "<span>Add equipment</span></button>" +
+          '<p class="muted">' + inStock + (inStock === 1 ? " item" : " items") + " in stock. Search, type an item number, or scan its QR code.</p>"
+        : '<p class="muted">No call equipment in stock right now.</p>');
       var loanable = Store.state.equipment.filter(function (e) { return e.kind === "loan-only" && e.status === "in-stock"; });
       if (loanable.length) {
         h += '<form id="loan-form" class="subform" data-call="' + c.id + '"><label for="loan-item">Loan an item to the caller</label><select id="loan-item" name="itemId">' +
@@ -1582,9 +1742,22 @@ function viewEquipment() {
   h += '<p class="muted">One active checkout per item. Equipment is used only through a call; loans use the “loan agreed” checkbox, no signing. ' +
     (canManage ? "You can add and edit items." : "You can use items on calls you are responding to; managing inventory needs the inventory-manager role.") + "</p>";
   if (canManage) h += '<button class="btn" data-action="equip-add">Add equipment item</button>';
+  h += '<div class="search-box"><label for="equip-search" class="sr-only">Search equipment</label>' +
+    '<input type="search" id="equip-search" placeholder="Search item number or name…" autocomplete="off" value="' + esc(App.equipPageQuery || "") + '"></div>';
+  h += '<div id="equip-list">' + equipListHTML() + "</div>";
+  return h + equipLoansHTML();
+}
+function equipListHTML() {
+  var me = Store.me();
+  var canManage = Store.can("manage-inventory");
   var KIND = { "call-only": "Call use", "loan-only": "Loan" };
   var STAT = { "in-stock": ["In stock", "ok"], "out-on-call": ["On a call", "out"], "out-on-loan": ["On loan", "out"] };
-  h += Store.state.equipment.map(function (e) {
+  var q = (App.equipPageQuery || "").trim().toLowerCase();
+  var words = q ? q.split(/\s+/) : [];
+  var list = Store.state.equipment.filter(function (e) { var t = ((e.tag || "") + " " + normCode(e.tag) + " " + e.name).toLowerCase(); return words.every(function (w) { return t.indexOf(w) !== -1; }); });
+  var inStock = Store.state.equipment.filter(function (e) { return e.status === "in-stock"; }).length;
+  var h = '<p class="search-count">' + (words.length ? list.length + " of " + Store.state.equipment.length + " items match" : Store.state.equipment.length + " items · " + inStock + " in stock") + "</p>";
+  return h + (list.map(function (e) {
     var onCall = e.callId ? Store.call(e.callId) : null;
     var st = STAT[e.status] || [e.status, ""];
     // Returning an item: the people who run equipment steps (decided:
@@ -1592,13 +1765,15 @@ function viewEquipment() {
     // Other members don't get the button (hide, don't disable).
     var canReturn = e.status !== "in-stock" && (Store.can("close") || canManage || e.checkedOutBy === me.id ||
       (onCall && Store.isResponding(onCall, me.id)));
-    return '<article class="card light item"><div class="item-head"><h3>' + esc(e.name) + '</h3><span class="badge eq-' + st[1] + '">' + esc(st[0]) + "</span></div>" +
+    return '<article class="card light item"><div class="item-head"><h3>' + (e.tag ? '<span class="eq-tag">' + esc(e.tag) + "</span> " : "") + esc(e.name) + '</h3><span class="badge eq-' + st[1] + '">' + esc(st[0]) + "</span></div>" +
       '<p class="muted">' + esc(KIND[e.kind] || e.kind) + " · " + (onCall ? "On " + esc(onCall.incident) + (e.checkedOutBy ? " — checked out by " + userName(e.checkedOutBy) : "") : "In stock") + "</p>" +
       (canReturn ? '<button class="btn small" data-action="return-equipment" data-item="' + e.id + '">Mark returned</button>' : "") +
       (canManage ? '<button class="btn small secondary" data-action="equip-edit" data-item="' + e.id + '">Edit</button>' : "") +
       "</article>";
-  }).join("") || '<p class="empty">No equipment yet — add some.</p>';
-  h += "<h2>Loans</h2>";
+  }).join("") || '<p class="empty">' + (words.length ? "No item matches “" + esc(q) + "”." : "No equipment yet — add some.") + "</p>");
+}
+function equipLoansHTML() {
+  var h = "<h2>Loans</h2>";
   // Only the NEXT action for the loan's current state, with a hint so
   // the state is clear — never the full lifecycle button row.
   var LOAN_NEXT = {
@@ -1611,7 +1786,7 @@ function viewEquipment() {
     var it = Store.item(l.itemId);
     var next = LOAN_NEXT[l.status];
     var LOAN_LABEL = { "created": "Created", "released": "Released", "picked-up": "Picked up", "returned": "Returned", "closed": "Closed" };
-    return '<article class="card light item"><div class="item-head"><h3>Loan — ' + esc(it ? it.name : l.itemId) + " to " + esc(l.borrower) + '</h3><span class="badge">' + esc(LOAN_LABEL[l.status] || l.status) + "</span></div>" +
+    return '<article class="card light item"><div class="item-head"><h3>' + (it && it.tag ? '<span class="eq-tag">' + esc(it.tag) + "</span> " : "") + "Loan — " + esc(it ? it.name : l.itemId) + " to " + esc(l.borrower) + '</h3><span class="badge">' + esc(LOAN_LABEL[l.status] || l.status) + "</span></div>" +
       '<p class="muted">Loan agreed: ' + (l.loanAgreed ? "yes" : "no") + " · Created " + fmtDT(l.createdAt) + "</p>" +
       '<p class="muted">' + (next ? next[2] : "Closed — nothing left to do.") + "</p>" +
       (next ? '<button class="btn small secondary" data-action="loan-step" data-id="' + l.id + '" data-step="' + next[0] + '">' + next[1] + "</button>" : "") +
@@ -1786,6 +1961,7 @@ function equipFormHTML(it) {
   // novalidate: see memberFormHTML — native `required` fails silently
   // inside a <dialog> (submit never fires, no bubble shown).
   return "<h2>" + (it.id ? "Edit equipment" : "Add equipment") + "</h2><form id=\"equip-form\" data-id=\"" + it.id + "\" novalidate>" +
+    (it.id ? '<label>Item number <input type="text" name="tag" autocapitalize="characters" value="' + esc(it.tag || "") + '"></label>' : '<p class="muted">It gets the next free item number (' + esc(nextEquipTag(Store.state.equipment)) + ").</p>") +
     '<label>Item name <input type="text" name="name" value="' + esc(it.name) + '"></label>' +
     '<label>Kind <select name="kind"><option value="call-only"' + (it.kind === "call-only" ? " selected" : "") + '>Call-only</option><option value="loan-only"' + (it.kind === "loan-only" ? " selected" : "") + '>Loan-only</option></select></label>' +
     '<div id="dlg-error" class="dlg-error" role="alert" hidden></div>' +
@@ -1863,7 +2039,7 @@ document.addEventListener("click", function (e) {
       render(); break;
     case "close-dialog": closeDialog(); break;
     case "ask-yes": { var yes = App.pendingAsk; App.pendingAsk = null; closeDialog(); if (yes) yes(); break; }
-    case "open-call": c = Store.call(id); if (c) {
+    case "open-call": stopEquipScan(); c = Store.call(id); if (c) {
       // Drafts are dispatcher+ only (D1): a member must never open
       // one, even if its id is reached some other way.
       if (c.status === "draft" && Store.me().role === "member") { showError("Drafts are only visible to dispatchers and coordinators."); break; }
@@ -1943,7 +2119,10 @@ document.addEventListener("click", function (e) {
       r = Store.approveHidden(id, mins); if (r.ok) toast("Request approved."); else toastErr(r.error); render(); break;
     }
     case "deny-request": r = Store.denyHidden(id); if (r.ok) toast("Request denied."); else toastErr(r.error); render(); break;
-    case "checkout": r = Store.checkoutEquipment(el.dataset.item, id); if (r.ok) toast("Equipment checked out on this call."); else showError(r.error); render(); c = Store.call(id); if (c && r.ok && $("#dlg").open) openDialog(callDetailHTML(c)); break;
+    case "checkout": stopEquipScan(); r = Store.checkoutEquipment(el.dataset.item, id); if (r.ok) toast(equipLabel(r.item) + " is now on this call."); else showError(r.error); render(); c = Store.call(id); if (c && r.ok && $("#dlg").open) openDialog(callDetailHTML(c)); break;
+    case "equip-picker": c = Store.call(id); if (c) { App.equipQuery = ""; openDialog(equipPickerHTML(c)); var q0 = $("#eq-code"); if (q0) q0.focus(); } break;
+    case "equip-scan": startEquipScan(); break;
+    case "equip-scan-stop": stopEquipScan(); break;
     // Return from the call detail (Fix 1) re-renders the open dialog
     // so the "Equipment out" list updates on the same screen — same
     // pattern as checkout/backup. The Equipment page button carries
@@ -2127,9 +2306,10 @@ document.addEventListener("submit", function (e) {
     else dlgError(r.error, f);
     return;
   }
+  if (f.id === "equip-code-form") { addEquipByCode(f.dataset.call, fd.get("code")); return; }
   if (f.id === "equip-form") {
     var eid = f.dataset.id;
-    r = eid ? Store.editEquipment(eid, fd.get("name"), fd.get("kind")) : Store.addEquipment(fd.get("name"), fd.get("kind"));
+    r = eid ? Store.editEquipment(eid, fd.get("name"), fd.get("kind"), fd.get("tag")) : Store.addEquipment(fd.get("name"), fd.get("kind"));
     if (r.ok) { toast("Equipment saved."); closeDialog(); render(); }
     else dlgError(r.error, f);
     return;
@@ -2153,6 +2333,18 @@ document.addEventListener("submit", function (e) {
 
 /* address typeahead + history suggestions (offered, never auto-selected) */
 document.addEventListener("input", function (e) {
+  if (e.target.id === "eq-code") {
+    App.equipQuery = e.target.value;
+    var f = $("#equip-code-form"), ec = f ? Store.call(f.dataset.call) : null;
+    var er = $("#eq-results"); if (er && ec) er.innerHTML = equipResultsHTML(ec);
+    var de = f ? f.querySelector(".dlg-error") : null; if (de) de.hidden = true;
+    return;
+  }
+  if (e.target.id === "equip-search") {
+    App.equipPageQuery = e.target.value;
+    var el2 = $("#equip-list"); if (el2) el2.innerHTML = equipListHTML();
+    return;
+  }
   if (e.target.id === "call-search") {
     // Re-render the results only, so the search box keeps focus.
     App.callQuery = e.target.value;
@@ -2209,6 +2401,7 @@ if ("serviceWorker" in navigator && window.location.protocol !== "file:") {
 // Dialog close (any cause: button, Escape, programmatic) pops the
 // history entry the open pushed, so Android back is never eaten.
 $("#dlg").addEventListener("close", function () {
+  stopEquipScan();
   syncOverlayHistory("dialog");
   // Hand a still-visible toast back to the page (see mountToast).
   var t = $("#toast"); if (t.parentNode !== document.body) document.body.appendChild(t);

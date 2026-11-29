@@ -28,12 +28,22 @@ window.DISPATCH_SEED = {
     { id: "v3", name: "Pickup Truck", active: false }
   ],
   equipment: [
-    { id: "e1", name: "Jump starter pack", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
-    { id: "e2", name: "Hydraulic jack", kind: "call-only", status: "out-on-call", callId: "c1", checkedOutBy: "u-m1" },
-    { id: "e3", name: "Tire inflator", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
-    { id: "e4", name: "Flashlight set", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
-    { id: "e5", name: "Lockout kit", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
-    { id: "e6", name: "Spare tire (loan)", kind: "loan-only", status: "out-on-loan", callId: "c4", checkedOutBy: "u-m2" }
+    // Every item has its own item number (tag), as printed on its
+    // label / QR code in the garage. Several of the same kind is normal.
+    { id: "e1", tag: "EQ-101", name: "Jump starter pack", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
+    { id: "e2", tag: "EQ-201", name: "Hydraulic jack", kind: "call-only", status: "out-on-call", callId: "c1", checkedOutBy: "u-m1" },
+    { id: "e3", tag: "EQ-301", name: "Tire inflator", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
+    { id: "e4", tag: "EQ-401", name: "Flashlight set", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
+    { id: "e5", tag: "EQ-501", name: "Lockout kit", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
+    { id: "e6", tag: "EQ-601", name: "Spare tire (loan)", kind: "loan-only", status: "out-on-loan", callId: "c4", checkedOutBy: "u-m2" },
+    { id: "e7", tag: "EQ-102", name: "Jump starter pack", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
+    { id: "e8", tag: "EQ-103", name: "Jump starter pack", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
+    { id: "e9", tag: "EQ-202", name: "Hydraulic jack", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
+    { id: "e10", tag: "EQ-302", name: "Tire inflator", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
+    { id: "e11", tag: "EQ-502", name: "Lockout kit", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
+    { id: "e12", tag: "EQ-701", name: "Gas can, 2 gal", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
+    { id: "e13", tag: "EQ-702", name: "Gas can, 2 gal", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
+    { id: "e14", tag: "EQ-602", name: "Spare tire (loan)", kind: "loan-only", status: "in-stock", callId: null, checkedOutBy: null }
   ],
   loans: [
     { id: "l1", itemId: "e6", callId: "c4", borrower: "Dana Demo", loanAgreed: true, status: "picked-up", createdAt: "2026-11-10T10:00:00" }

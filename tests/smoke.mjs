@@ -125,7 +125,7 @@ await sleep(300);
 await page.evaluate(() => { document.querySelector('#close-form input[value="Corrected"]').checked = true; });
 await page.click('#close-form button[type="submit"]');
 await sleep(300);
-t = await page.evaluate(() => { const e = document.querySelector("#dlg #dlg-error"); return e ? e.innerText : ""; });
+t = await page.evaluate(() => { const e = document.querySelector("#close-form .dlg-error") || document.querySelector("#dlg #dlg-error"); return e ? e.innerText : ""; });
 check("close blocked while equipment out (inline dialog error)", /Equipment must be returned/.test(t), t);
 await page.click('[data-action="close-dialog"]');
 await goTab("equipment");
@@ -249,7 +249,7 @@ await goTab("data");
 await clickAction("data-reset");
 await clickAction("ask-yes");
 await sleep(300);
-const resetOk = await page.evaluate(() => DispatchStore.state.calls.length === 5 && DispatchStore.state.equipment.length === 6);
+const resetOk = await page.evaluate(() => DispatchStore.state.calls.length === 5 && DispatchStore.state.equipment.length === 14);
 check("reset to fake seed restores seed", resetOk, "calls=" + (await page.evaluate(() => DispatchStore.state.calls.length)));
 
 // 10. Persistence across reload
@@ -448,6 +448,7 @@ await closeDlg();
 await setRole("u-disp");
 await page.evaluate(() => { DispatchStore.addEquipment("Test Loan Item", "loan-only"); });
 await openCard("INC-1043");
+await page.evaluate(() => { const sel = document.querySelector("#loan-item"); sel.value = [...sel.options].find((o) => o.text.includes("Test Loan Item")).value; });
 await page.type("#loan-borrower", "Test Borrower");
 await page.click('#loan-form button[type="submit"]');
 await sleep(300);
@@ -481,7 +482,7 @@ const closeInfo = await page.evaluate(() => {
 check("2: close form has no pre-selected outcome and friendly labels", closeInfo.checked === 0 && closeInfo.text.includes("Fixed on scene") && !closeInfo.text.includes("OnTheWay"), closeInfo.text.slice(0, 200));
 await page.click('#close-form button[type="submit"]');
 await sleep(300);
-e1 = await dlgErr();
+e1 = await page.evaluate(() => { const e = document.querySelector("#close-form .dlg-error"); return e ? e.innerText : ""; });
 const stillOpen2 = await page.evaluate(() => DispatchStore.call("c2").status === "open");
 check("2: closing with no outcome shows inline error, call stays open", /Pick one of the seven|Pick how/.test(e1) && stillOpen2, e1);
 await page.evaluate(() => { document.querySelector('#close-form input[value="Corrected"]').checked = true; });
@@ -2922,6 +2923,48 @@ await page.click('#menu [data-action="appearance"][data-value="auto"]'); await s
 await page.click('.menu-head [data-action="menu-close"]'); await sleep(200);
 const p33h = await themeNow();
 check("33h: Auto follows the device again", p33h.attr === "" && p33h.bg === "rgb(246, 246, 243)" && p33h.bar === "#f6f6f3", JSON.stringify(p33h));
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+
+// 34. Equipment picker and item numbers (2026-11-29): a call gets a
+// specific item by its number (typed or scanned), not a button per item.
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+await setRole("u-disp");
+await goTab("calls");
+await openCard("INC-1043");
+const p34a = await page.evaluate(() => ({ add: document.querySelectorAll('#dlg [data-action="equip-picker"]').length, use: [...document.querySelectorAll('#dlg [data-action="checkout"]')].length }));
+check("34a: the call sheet has one Add equipment button and no button per item", p34a.add === 1 && p34a.use === 0, JSON.stringify(p34a));
+await page.click('#dlg [data-action="equip-picker"]'); await sleep(250);
+const p34b0 = await page.evaluate(() => ({ title: document.querySelector("#dlg h2").innerText, focus: document.activeElement && document.activeElement.id, rows: document.querySelectorAll("#eq-results .eq-row").length }));
+check("34b: the picker opens with the number box focused and a short in-stock list", p34b0.title === "Add equipment" && p34b0.focus === "eq-code" && p34b0.rows > 0 && p34b0.rows <= 8, JSON.stringify(p34b0));
+await page.type("#eq-code", "jump"); await sleep(150);
+const p34c = await page.evaluate(() => [...document.querySelectorAll("#eq-results .eq-row")].map((r) => r.innerText.replace(/\s+/g, " ").trim()));
+check("34c: typing narrows the list (jump: the three jump starters)", p34c.length === 3 && p34c.every((t) => /Jump starter/i.test(t)), JSON.stringify(p34c));
+await page.evaluate(() => { const i = document.querySelector("#eq-code"); i.value = ""; });
+await page.type("#eq-code", "EQ-201");
+await page.click('#equip-code-form button[type="submit"]'); await sleep(250);
+const p34d = await page.evaluate(() => ({ err: (document.querySelector("#equip-code-form .dlg-error") || {}).innerText || "", e2: DispatchStore.item("e2").callId }));
+check("34d: an item already out on another call says where it is and stays put", /EQ-201/.test(p34d.err) && /Already out on INC-1042/.test(p34d.err) && p34d.e2 === "c1", JSON.stringify(p34d));
+await page.evaluate(() => { const i = document.querySelector("#eq-code"); i.value = ""; });
+await page.type("#eq-code", "EQ-103");
+await page.click('#equip-code-form button[type="submit"]'); await sleep(300);
+const p34e = await page.evaluate(() => ({ callId: DispatchStore.item("e8").callId, status: DispatchStore.item("e8").status, toast: document.querySelector("#toast").innerText, back: !!document.querySelector("#dlg .detail-nav, #dlg [data-action=\"equip-picker\"]"), out: document.querySelector("#dlg").innerText.includes("EQ-103 · Jump starter") }));
+check("34e: typing an exact item number puts that item on the call and goes back to the call", p34e.callId === "c2" && p34e.status === "out-on-call" && /EQ-103/.test(p34e.toast) && p34e.back && p34e.out, JSON.stringify(p34e));
+await page.click('#dlg [data-action="equip-picker"]'); await sleep(250);
+await page.type("#eq-code", "702");
+await page.click('#equip-code-form button[type="submit"]'); await sleep(300);
+check("34f: the number works without the EQ- part (702 is EQ-702)", await page.evaluate(() => DispatchStore.item("e13").callId === "c2"));
+await page.click('#dlg [data-action="equip-picker"]'); await sleep(250);
+const p34g = await page.evaluate(() => ({ has: !!window.BarcodeDetector, btn: !!document.querySelector('#dlg [data-action="equip-scan"]') }));
+check("34g: Scan QR code shows only where the phone's browser can read QR codes", p34g.has === p34g.btn, JSON.stringify(p34g));
+await closeDlg();
+await goTab("equipment");
+const p34h0 = await page.evaluate(() => ({ tags: document.querySelectorAll("#equip-list .eq-tag").length, count: document.querySelector("#equip-list .search-count").innerText }));
+await page.type("#equip-search", "EQ-70"); await sleep(150);
+const p34h = await page.evaluate(() => [...document.querySelectorAll("#equip-list .card h3")].map((h) => h.innerText.trim()));
+check("34h: the Equipment page shows every item number and searches by number", p34h0.tags === 14 && /14 items/.test(p34h0.count) && p34h.length === 2 && p34h.every((t) => /^EQ-70\d\s+Gas can/.test(t)), JSON.stringify({ p34h0, p34h }));
+const p34i = await page.evaluate(() => ({ dup: DispatchStore.editEquipment("e3", "Tire inflator", "call-only", "EQ-101"), added: DispatchStore.addEquipment("Test cones", "call-only") }));
+const p34iTag = await page.evaluate(() => DispatchStore.state.equipment[DispatchStore.state.equipment.length - 1].tag);
+check("34i: item numbers stay unique, and a new item gets the next free number", !p34i.dup.ok && p34i.added.ok && p34iTag === "EQ-801", JSON.stringify({ p34i, p34iTag }));
 await page.evaluate(() => { DispatchStore.resetToSeed(); });
 
 check("no page errors", errors.length === 0, errors.join(" | ").slice(0, 300));
