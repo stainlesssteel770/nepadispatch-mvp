@@ -41,7 +41,7 @@ window.DISPATCH_SEED = {
   calls: [
     {
       id: "c1", incident: "INC-1042", nature: "Flat Tire", status: "open",
-      address: "100 Main St, Kingston, PA", vehicle: "Honda Accord",
+      address: "100 Main St, Kingston, PA", crossStreets: "Near Main St & Union St", vehicle: "Honda Accord",
       callerName: "Avi Demo", callerPhone: "555-0101",
       notes: "Front right tire flat, spare in trunk.",
       coordinates: "", mapsLink: "", urgent: false, notify: true,
@@ -51,7 +51,7 @@ window.DISPATCH_SEED = {
     },
     {
       id: "c2", incident: "INC-1043", nature: "Dead Battery / Jump Start", status: "open",
-      address: "45 Market St, Wilkes-Barre, PA", vehicle: "Toyota Camry",
+      address: "45 Market St, Wilkes-Barre, PA", crossStreets: "Between Market St & River St", vehicle: "Toyota Camry",
       callerName: "Ben Demo", callerPhone: "555-0102",
       notes: "Car will not start, lights dim.",
       coordinates: "", mapsLink: "", urgent: true, notify: true,

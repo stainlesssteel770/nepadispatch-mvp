@@ -272,6 +272,15 @@ var Store = {
     this.state = freshSeed();
     this.save();
   },
+  // Appearance (Auto / Light / Dark) is a device preference, not demo
+  // data: it lives under its own key so Reset / Clear keep it.
+  appearance: function () { try { var v = localStorage.getItem(LS_KEY + "-appearance"); return v === "light" || v === "dark" ? v : "auto"; } catch (e) { return "auto"; } },
+  setAppearance: function (v) {
+    if (v !== "light" && v !== "dark") v = "auto";
+    try { if (v === "auto") localStorage.removeItem(LS_KEY + "-appearance"); else localStorage.setItem(LS_KEY + "-appearance", v); } catch (e) { /* storage blocked: applies until reload */ }
+    applyAppearance(v);
+    return { ok: true, appearance: v };
+  },
   save: function () { try { localStorage.setItem(LS_KEY, JSON.stringify(this.state)); } catch (e) { toastErr("Could not save (storage full or blocked)."); } },
   resetToSeed: function () { this.state = freshSeed(); this.save(); },
   // Clear all user-entered data: blank slate (calls, equipment, fleet,
@@ -373,7 +382,7 @@ var Store = {
     var call = {
       id: uid("c"), incident: "INC-" + (this.state.nextIncident++),
       nature: data.nature, status: data.status || "open",
-      address: data.address, vehicle: data.vehicle || "",
+      address: data.address, crossStreets: data.crossStreets || "", vehicle: data.vehicle || "",
       callerName: data.callerName, callerPhone: data.callerPhone,
       notes: data.notes || "", coordinates: data.coordinates || "", mapsLink: data.mapsLink || "",
       urgent: !!data.urgent, notify: data.notify !== false,
@@ -417,7 +426,7 @@ var Store = {
     if (e2) return { ok: false, error: e2 };
     var digits = (data.callerPhone || "").replace(/\D/g, "");
     if (digits.length < 7) return { ok: false, error: "Enter a valid callback number (at least 7 digits)." };
-    c.nature = data.nature; c.address = data.address; c.vehicle = data.vehicle || "";
+    c.nature = data.nature; c.address = data.address; c.crossStreets = data.crossStreets || ""; c.vehicle = data.vehicle || "";
     c.callerName = data.callerName; c.callerPhone = data.callerPhone;
     c.notes = data.notes || ""; c.coordinates = data.coordinates || ""; c.mapsLink = data.mapsLink || "";
     c.urgent = !!data.urgent; c.notify = data.notify !== false;
@@ -878,7 +887,7 @@ function callCard(c) {
   // the whole card as one giant button. The chevron is the real,
   // labelled open button.
   return '<article class="card call-card' + stateClass + (c.backupNeeded ? " backup" : "") + '" data-action="open-call" data-id="' + c.id + '" tabindex="0" aria-label="' + esc(c.incident) + ' — ' + esc(c.nature) + '">' + strip +
-    '<div class="card-head"><div class="card-addr"><span class="pin">' + ICONS.pin + "</span>" + esc(c.address) + '</div>' +
+    '<div class="card-head"><div class="card-addr"><span class="pin">' + ICONS.pin + "</span>" + esc(c.address) + (c.crossStreets ? '<span class="card-xst">' + esc(c.crossStreets) + "</span>" : "") + '</div>' +
     '<div class="card-inc">' + esc(c.incident) + '<span class="time">' + esc(time) + "</span></div>" +
     '<button type="button" class="card-chev" data-action="open-call" data-id="' + c.id + '" aria-label="Open ' + esc(c.incident) + ' — ' + esc(c.nature) + '">' + ICONS.chev + "</button></div>" +
     (badges.length ? '<div class="badges">' + badges.join(" ") + "</div>" : "") +
@@ -930,6 +939,24 @@ function menuGroups() {
   return ORDER.filter(function (g) { return groups[g]; }).map(function (g) { return { heading: g, items: groups[g] }; });
 }
 
+// Appearance: "auto" follows the device; "light"/"dark" pin it. The
+// browser bar colour (theme-color) follows the same choice.
+var THEME_BAR = { light: "#f6f6f3", dark: "#0e1014" };
+function applyAppearance(v) {
+  var root = document.documentElement;
+  if (v === "light" || v === "dark") root.dataset.theme = v; else delete root.dataset.theme;
+  document.querySelectorAll('meta[name="theme-color"]').forEach(function (m) {
+    var mode = /dark/.test(m.getAttribute("media") || "") ? "dark" : "light";
+    m.setAttribute("content", THEME_BAR[v === "light" || v === "dark" ? v : mode]);
+  });
+}
+function appearanceHTML() {
+  var cur = Store.appearance();
+  return '<div class="menu-group"><h3 id="appearance-h">Appearance</h3><div class="appearance" role="group" aria-labelledby="appearance-h">' +
+    [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]].map(function (o) {
+      return '<button type="button" data-action="appearance" data-value="' + o[0] + '" aria-pressed="' + (cur === o[0]) + '">' + o[1] + "</button>";
+    }).join("") + "</div></div>";
+}
 function renderMenu() {
   var b = $("#menu-body");
   b.innerHTML = menuGroups().map(function (g) {
@@ -937,7 +964,7 @@ function renderMenu() {
       g.items.map(function (t) {
         return '<button type="button" class="menu-item" data-action="tab" data-tab="' + t[0] + '"' + (App.tab === t[0] ? ' aria-current="true"' : "") + '><span class="menu-ic" aria-hidden="true">' + ICONS[TAB_ICON[t[0]] || "list"] + "</span>" + esc(t[1]) + "</button>";
       }).join("") + "</div>";
-  }).join("");
+  }).join("") + appearanceHTML();
 }
 
 function openMenu() {
@@ -1199,7 +1226,16 @@ function viewHome() {
 }
 
 function viewCalls() {
-  var h = "<h1>Calls</h1><p class=\"muted\">Newest first. Tap a call for details. List only — no map view in this version.</p>";
+  var all = Store.state.calls;
+  var nOpen = all.filter(function (c) { return c.status === "open"; }).length;
+  var nCovered = all.filter(function (c) { return c.status === "open" && c.responders.length > 0; }).length;
+  var nClosed = all.filter(function (c) { return c.status === "closed"; }).length;
+  var h = "<h1>Calls</h1>";
+  h += '<div class="stats stats-3 calls-stats" aria-label="Call counts">' +
+    '<div class="stat"><span class="stat-n">' + nOpen + '</span><span class="stat-l">Open</span></div>' +
+    '<div class="stat"><span class="stat-n">' + nCovered + '</span><span class="stat-l">Covered</span></div>' +
+    '<div class="stat"><span class="stat-n">' + nClosed + '</span><span class="stat-l">Closed</span></div></div>';
+  h += '<p class="muted">Newest first. Tap a call for details. List only — no map view in this version.</p>';
   h += '<div class="search-box"><label for="call-search" class="sr-only">Search calls</label>' +
     '<input type="search" id="call-search" placeholder="Search address, incident, nature, unit…" autocomplete="off" enterkeyhint="search" value="' + esc(App.callQuery || "") + '"></div>';
   return h + '<div id="calls-results">' + callsResultsHTML() + "</div>";
@@ -1208,7 +1244,7 @@ function viewCalls() {
 // when this user may see them, so a search can never reveal (or
 // confirm) a hidden caller — UI-only, like every privacy rule here.
 function callSearchText(c, me) {
-  var parts = [c.incident, c.address, c.nature, c.vehicle, c.notes, townOf(c.address), c.status === "closed" ? "closed " + outcomeLabel(c.outcome) : c.status, c.urgent ? "urgent" : ""];
+  var parts = [c.incident, c.address, c.crossStreets, c.nature, c.vehicle, c.notes, townOf(c.address), c.status === "closed" ? "closed " + outcomeLabel(c.outcome) : c.status, c.urgent ? "urgent" : ""];
   c.responders.forEach(function (r) { var u = Store.user(r.userId); if (u) parts.push(u.name, u.unit || ""); });
   if (Store.canSeeCaller(c, me.id)) parts.push(c.callerName, c.callerPhone);
   return parts.filter(Boolean).join(" ").toLowerCase();
@@ -1262,6 +1298,7 @@ function viewNewCall() {
     '<label for="nc-address">Address' + reqMark + '</label><input type="text" id="nc-address" name="address" list="addr-list" placeholder="Start typing an address…" autocomplete="off" aria-required="true" value="' + esc(d.address || "") + '">' +
     '<datalist id="addr-list">' + s.savedAddresses.map(function (a) { return '<option value="' + esc(a) + '">'; }).join("") + "</datalist>" +
     '<div id="nc-suggest"></div>' +
+    '<label for="nc-cross">Cross streets <span class="req-hint">(optional)</span></label><input type="text" id="nc-cross" name="crossStreets" placeholder="e.g. near Main St &amp; 2nd Ave" autocomplete="off" value="' + esc(d.crossStreets || "") + '">' +
     '<label class="check"><input type="checkbox" id="nc-save-addr"' + (d.saveAddress ? " checked" : "") + '> Save this address for next time</label>' +
     '<label class="check"><input type="checkbox" id="nc-exclude-addr"> Exclude this address from history suggestions</label>' +
     '<label for="nc-vehicle">Vehicle (car type)</label><input type="text" id="nc-vehicle" name="vehicle" placeholder="e.g. Honda Accord" value="' + esc(d.vehicle || "") + '">' +
@@ -1288,6 +1325,7 @@ function newCallSummary(data) {
   var h = "<h2>Review before confirming</h2><div class=\"panel\"><dl class=\"kv\">" +
     "<dt>Nature</dt><dd>" + esc(data.nature) + "</dd>" +
     "<dt>Address</dt><dd>" + esc(data.address) + "</dd>" +
+    (data.crossStreets ? "<dt>Cross streets</dt><dd>" + esc(data.crossStreets) + "</dd>" : "") +
     "<dt>Vehicle</dt><dd>" + esc(data.vehicle || "—") + "</dd>" +
     "<dt>Caller</dt><dd>" + esc(data.callerName) + " — " + esc(data.callerPhone) + "</dd>" +
     "<dt>Notes</dt><dd>" + esc(data.notes || "—") + "</dd>" +
@@ -1402,12 +1440,15 @@ function callDetailHTML(c) {
   var h = '<p class="detail-kicker">' + esc(c.incident) + " · " + esc(whenText(c.createdAt)) + "</p>" +
     "<h2>" + esc(c.nature) + "</h2>" +
     '<div class="badges">' + chips.join(" ") + "</div>";
-  h += '<div class="detail-addr"><span class="ic">' + ICONS.pin + "</span><span>" + esc(c.address) + "</span></div>";
-  h += '<div class="detail-quick">' +
-    (canSee ? '<a class="btn secondary" href="tel:' + tel + '">' + ICONS.phone + "<span>Call caller</span></a>" : "") +
-    '<a class="btn secondary" href="' + esc(mapsUrl) + '" target="_blank" rel="noopener">' + ICONS.route + "<span>Open in Maps</span></a></div>";
+  h += '<div class="detail-addr"><span class="ic">' + ICONS.pin + "</span><span>" + esc(c.address) +
+    (c.crossStreets ? '<span class="detail-xst">' + esc(c.crossStreets) + "</span>" : "") + "</span></div>";
+  // One big Navigate button opens the address in Maps (Railway's call
+  // screen leads with it); Call caller sits under it when allowed.
+  h += '<a class="btn btn-block detail-nav" href="' + esc(mapsUrl) + '" target="_blank" rel="noopener">' + ICONS.route + "<span>Navigate</span></a>";
+  if (canSee) h += '<div class="detail-quick"><a class="btn secondary" href="tel:' + tel + '">' + ICONS.phone + "<span>Call caller</span></a></div>";
 
   h += '<dl class="kv detail-kv"><dt>Status</dt><dd>' + esc(statusText(c)) + "</dd>" +
+    (c.crossStreets ? "<dt>Cross streets</dt><dd>" + esc(c.crossStreets) + "</dd>" : "") +
     "<dt>Vehicle</dt><dd>" + esc(c.vehicle || "—") + "</dd>" +
     "<dt>Notes</dt><dd>" + esc(c.notes || "—") + "</dd>";
   if (c.coordinates) h += "<dt>Coordinates</dt><dd>" + esc(c.coordinates) + "</dd>";
@@ -1769,13 +1810,13 @@ function captureNewCallDraft() {
   if (!f) return;
   var fd = new FormData(f);
   var data = {
-    nature: fd.get("nature") || "", address: (fd.get("address") || "").trim(), vehicle: (fd.get("vehicle") || "").trim(),
+    nature: fd.get("nature") || "", address: (fd.get("address") || "").trim(), crossStreets: (fd.get("crossStreets") || "").trim(), vehicle: (fd.get("vehicle") || "").trim(),
     callerName: (fd.get("callerName") || "").trim(), callerPhone: (fd.get("callerPhone") || "").trim(),
     notes: (fd.get("notes") || "").trim(), coordinates: (fd.get("coordinates") || "").trim(),
     mapsLink: (fd.get("mapsLink") || "").trim(), alertKind: fd.get("alertKind") || "normal",
     saveAddress: !!document.querySelector("#nc-save-addr") && document.querySelector("#nc-save-addr").checked
   };
-  var hasAny = ["nature", "address", "vehicle", "callerName", "callerPhone", "notes", "coordinates", "mapsLink"].some(function (k) { return data[k]; });
+  var hasAny = ["nature", "address", "crossStreets", "vehicle", "callerName", "callerPhone", "notes", "coordinates", "mapsLink"].some(function (k) { return data[k]; });
   App.pendingCall = hasAny ? data : null;
 }
 
@@ -1802,6 +1843,7 @@ document.addEventListener("click", function (e) {
   switch (a) {
     case "menu-open": openMenu(); break;
     case "menu-close": closeMenu(); break;
+    case "appearance": Store.setAppearance(el.dataset.value); renderMenu(); break;
     case "dismiss-banner": {
       // Dismiss every live alert currently shown; the ids are
       // persisted, so a reload does not resurrect them. The log and
@@ -1856,7 +1898,7 @@ document.addEventListener("click", function (e) {
     case "edit-draft": {
       c = Store.call(id);
       if (c && c.status === "draft" && Store.can("create-call")) {
-        App.pendingCall = { nature: c.nature, address: c.address, vehicle: c.vehicle, callerName: c.callerName,
+        App.pendingCall = { nature: c.nature, address: c.address, crossStreets: c.crossStreets || "", vehicle: c.vehicle, callerName: c.callerName,
           callerPhone: c.callerPhone, notes: c.notes, coordinates: c.coordinates, mapsLink: c.mapsLink,
           alertKind: c.urgent ? "urgent" : (c.notify ? "normal" : "none"), saveAddress: false };
         App.editingDraftId = c.id; App.idemKey = null;
@@ -1922,7 +1964,7 @@ document.addEventListener("click", function (e) {
       if (el.disabled) break; el.disabled = true;
       var data = App.pendingCall; if (!data) { toastErr("Nothing to confirm — fill in the call first."); break; }
       var payload = {
-        nature: data.nature, address: data.address, vehicle: data.vehicle, callerName: data.callerName,
+        nature: data.nature, address: data.address, crossStreets: data.crossStreets, vehicle: data.vehicle, callerName: data.callerName,
         callerPhone: data.callerPhone, notes: data.notes, coordinates: data.coordinates, mapsLink: data.mapsLink,
         urgent: data.alertKind === "urgent", notify: data.alertKind !== "none", saveAddress: data.saveAddress
       };
@@ -2027,7 +2069,7 @@ document.addEventListener("submit", function (e) {
   var r;
   if (f.id === "new-call-form") {
     var data = {
-      nature: fd.get("nature"), address: (fd.get("address") || "").trim(), vehicle: (fd.get("vehicle") || "").trim(),
+      nature: fd.get("nature"), address: (fd.get("address") || "").trim(), crossStreets: (fd.get("crossStreets") || "").trim(), vehicle: (fd.get("vehicle") || "").trim(),
       callerName: (fd.get("callerName") || "").trim(), callerPhone: (fd.get("callerPhone") || "").trim(),
       notes: (fd.get("notes") || "").trim(), coordinates: (fd.get("coordinates") || "").trim(),
       mapsLink: (fd.get("mapsLink") || "").trim(), alertKind: fd.get("alertKind") || "normal",
@@ -2188,6 +2230,7 @@ function askReset() {
 $("#reset-demo").addEventListener("click", askReset);
 
 Store.load();
+applyAppearance(Store.appearance());
 render();
 // Exposed for automated smoke tests and debugging only.
 window.DispatchStore = Store;

@@ -1630,7 +1630,7 @@ const man = await page.evaluate(async () => {
   const j = await r.json();
   return { ok: r.ok, name: j.name, short: j.short_name, display: j.display, start: j.start_url, theme: j.theme_color, bg: j.background_color, icons: (j.icons || []).map((i) => i.sizes + ":" + (i.purpose || "any")) };
 });
-check("20a: manifest fetchable — Dispatch MVP, standalone, navy theme, 192+512 (+maskable) icons", man.ok && man.name === "Dispatch MVP" && man.short === "Dispatch" && man.display === "standalone" && man.start === "." && man.theme === "#16233f" && man.bg === "#16233f" && man.icons.length >= 3, JSON.stringify(man));
+check("20a: manifest fetchable — Dispatch MVP, standalone, light theme, 192+512 (+maskable) icons", man.ok && man.name === "Dispatch MVP" && man.short === "Dispatch" && man.display === "standalone" && man.start === "." && man.theme === "#f6f6f3" && man.bg === "#f6f6f3" && man.icons.length >= 3, JSON.stringify(man));
 const iconSizes = await page.evaluate(async () => {
   const out = [];
   for (const u of ["icons/icon-192.png", "icons/icon-512.png", "icons/icon-512-maskable.png", "icons/apple-touch-icon.png", "icons/favicon-32.png"]) {
@@ -1649,7 +1649,7 @@ const meta = await page.evaluate(() => ({
   appleIcon: !!document.querySelector('link[rel="apple-touch-icon"]'),
   favicon: document.querySelector('link[rel="icon"]')?.href || "",
 }));
-check("20a: PWA meta + links present (manifest, theme-color, viewport-fit=cover, apple-capable, apple-touch-icon, real favicon)", meta.manifest && meta.theme === "#16233f" && /viewport-fit=cover/.test(meta.viewport || "") && meta.appleCapable === "yes" && meta.appleIcon && /favicon-32\.png/.test(meta.favicon), JSON.stringify(meta));
+check("20a: PWA meta + links present (manifest, theme-color, viewport-fit=cover, apple-capable, apple-touch-icon, real favicon)", meta.manifest && meta.theme === "#f6f6f3" && /viewport-fit=cover/.test(meta.viewport || "") && meta.appleCapable === "yes" && meta.appleIcon && /favicon-32\.png/.test(meta.favicon), JSON.stringify(meta));
 
 // (20b) Service worker: registers, precaches the versioned shell,
 // and the installed app launches offline.
@@ -1662,8 +1662,8 @@ const swOk = await page.evaluate(async () => {
   const keys = await cache.keys();
   return { supported: true, active: !!reg.active, caches: names, entries: keys.map((k) => { const u = new URL(k.url); return (u.pathname.split("/").pop() || "root") + u.search; }) };
 });
-check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261125-polish"), JSON.stringify(swOk));
-check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261125-polish", "app.js?v=20261125-polish", "seed.js?v=20261125-polish", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
+check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261129-newlook"), JSON.stringify(swOk));
+check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261129-newlook", "app.js?v=20261129-newlook", "seed.js?v=20261129-newlook", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
 await page.setOfflineMode(true);
 await page.reload({ waitUntil: "domcontentloaded" });
 await sleep(600);
@@ -1900,10 +1900,13 @@ const toastOverlap = async () => await page.evaluate(() => {
   if (tEl.hidden) return { shown: false, bad: ["toast hidden"] };
   const tb = tEl.getBoundingClientRect();
   const bad = [];
+  // Tappable viewport ends at the top of the bottom tab bar (2026-11-29:
+  // measured, not the old fixed 787px — the floating bar is taller).
+  const barTop = document.querySelector("#tabs").getBoundingClientRect().top;
   [...document.querySelectorAll(".card .bar-seg")].forEach((s) => {
     const b = s.getBoundingClientRect();
     const cx = b.x + b.width / 2, cy = b.y + b.height / 2;
-    if (cx < 0 || cx >= 390 || cy < 0 || cy >= 787) return; // centre not in the tappable viewport
+    if (cx < 0 || cx >= 390 || cy < 0 || cy >= barTop) return; // centre not in the tappable viewport
     const overlaps = !(b.right <= tb.left || b.left >= tb.right || b.bottom <= tb.top || b.top >= tb.bottom);
     const hit = document.elementFromPoint(cx, cy);
     const hitSelf = hit === s || s.contains(hit);
@@ -2679,7 +2682,9 @@ check("30a: gap between last call card and footer at 390px is clear (>= 40px)", 
 check("30c: footer text unchanged", fix8.footText.includes("Static prototype for single-phone testing") && fix8.footText.includes("No server, no network calls, no real dispatch") && fix8.footText.includes("See README.md"), fix8.footText.slice(0, 120));
 // 2026-11-25: the Calls search box (about 65px) now sits above the
 // list, so the first card moves down by that much (was 322px).
-check("30f: first call card top at 390px (below the search box)", fix8.firstTop >= 365 && fix8.firstTop <= 405, "firstTop=" + fix8.firstTop);
+// 2026-11-29: the Open / Covered / Closed counts strip sits above the
+// search box too (about 75px more; measured 458px).
+check("30f: first call card top at 390px (below the counts strip and search box)", fix8.firstTop >= 435 && fix8.firstTop <= 480, "firstTop=" + fix8.firstTop);
 check("30g: no page overflow at 390px on Calls", fix8.docW <= 390, "docW=" + fix8.docW);
 // 30d: last card still fully tappable to open (fix-doc smoke check 2).
 const fix8LastInc = await page.evaluate(() => {
@@ -2852,6 +2857,71 @@ if (p32hBtn) { await page.click('#dlg [data-action="on-scene"]'); await sleep(35
 const p32h = await page.evaluate(() => { const c = DispatchStore.state.calls.find((x) => x.incident === "INC-1042"); return { at: !!c.responders[0].onSceneAt, log: DispatchStore.state.activityLog[0].text }; });
 check("32h: a dispatcher can mark a responder on scene from the call sheet", /^Mark .+ on scene$/.test(p32hBtn) && p32h.at && /marked by/.test(p32h.log), JSON.stringify({ btn: p32hBtn, ...p32h }));
 await closeDlg();
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+
+// 33. New look + Railway ideas (2026-11-29): cross streets, the
+// Calls counts strip, the Navigate button, and Appearance.
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+await setRole("u-disp");
+await goTab("new");
+await page.select("#nc-nature", "Lockout");
+await page.type("#nc-address", "9 Cross Test Rd, Kingston, PA");
+await page.type("#nc-cross", "Near Elm St & 3rd Ave");
+await page.type("#nc-name", "Cross Caller");
+await page.type("#nc-phone", "555-0177");
+await page.click('#new-call-form button[type="submit"]'); await sleep(300);
+const p33aSum = await page.evaluate(() => document.querySelector("#nc-summary").innerText);
+await clickAction("confirm-call", { status: "open" });
+const p33a = await page.evaluate(() => {
+  const c = DispatchStore.state.calls.find((x) => x.address === "9 Cross Test Rd, Kingston, PA");
+  return { stored: c ? c.crossStreets : null, inc: c ? c.incident : null };
+});
+check("33a: cross streets typed on New call show on Review and are saved with the call", /Cross streets\s*Near Elm St & 3rd Ave/.test(p33aSum) && p33a.stored === "Near Elm St & 3rd Ave", JSON.stringify({ sum: p33aSum.slice(0, 160), ...p33a }));
+await goTab("calls");
+const p33b = await page.evaluate((inc) => {
+  const card = [...document.querySelectorAll("main .call-card")].find((x) => x.innerText.includes(inc));
+  return { card: card ? (card.querySelector(".card-xst") || {}).innerText : null };
+}, p33a.inc);
+check("33b: the call card shows the cross streets under the address", p33b.card === "Near Elm St & 3rd Ave", JSON.stringify(p33b));
+await page.evaluate(() => { const i = document.querySelector("#call-search"); i.value = "elm"; i.dispatchEvent(new Event("input", { bubbles: true })); });
+await sleep(350);
+const p33c = await page.evaluate(() => [...document.querySelectorAll("#calls-results .call-card")].map((c) => c.querySelector(".card-inc").firstChild.textContent));
+check("33c: Calls search finds a call by its cross streets", p33c.length === 1 && p33c[0] === p33a.inc, JSON.stringify(p33c));
+await page.evaluate(() => { const i = document.querySelector("#call-search"); i.value = ""; i.dispatchEvent(new Event("input", { bubbles: true })); });
+await sleep(300);
+const p33d = await page.evaluate(() => {
+  const n = [...document.querySelectorAll(".calls-stats .stat")].map((s) => [s.querySelector(".stat-l").innerText, Number(s.querySelector(".stat-n").innerText)]);
+  const cs = DispatchStore.state.calls;
+  return { n, want: [["Open", cs.filter((c) => c.status === "open").length], ["Covered", cs.filter((c) => c.status === "open" && c.responders.length).length], ["Closed", cs.filter((c) => c.status === "closed").length]] };
+});
+check("33d: Calls shows Open / Covered / Closed counts that match the calls", JSON.stringify(p33d.n) === JSON.stringify(p33d.want), JSON.stringify(p33d));
+await openCard(p33a.inc);
+const p33e = await page.evaluate(() => {
+  const nav = document.querySelector("#dlg .detail-nav");
+  const r = nav ? nav.getBoundingClientRect() : null;
+  const body = document.querySelector("#dlg-body").innerText;
+  return { text: nav ? nav.innerText.trim() : null, href: nav ? nav.getAttribute("href") : null, h: r ? Math.round(r.height) : 0, wide: r ? r.width > 300 : false, cross: /Cross streets\s*Near Elm St & 3rd Ave/.test(body) };
+});
+check("33e: the call sheet leads with a full-width Navigate button to Maps, and lists cross streets", p33e.text === "Navigate" && /google\.com\/maps\/search\/.*9%20Cross%20Test%20Rd/.test(p33e.href) && p33e.h >= 48 && p33e.wide && p33e.cross, JSON.stringify(p33e));
+await closeDlg();
+// Appearance: Auto by default; Dark/Light pin the theme, survive a
+// reload and a demo reset; Auto goes back to following the device.
+const themeNow = async () => await page.evaluate(() => ({ attr: document.documentElement.dataset.theme || "", bg: getComputedStyle(document.body).backgroundColor, bar: document.querySelector('meta[name="theme-color"]').content }));
+const p33f0 = await themeNow();
+await page.click('[data-action="menu-open"]'); await sleep(200);
+await page.click('#menu [data-action="appearance"][data-value="dark"]'); await sleep(200);
+const p33fPressed = await page.evaluate(() => document.querySelector('#menu [data-action="appearance"][aria-pressed="true"]').dataset.value);
+const p33f1 = await themeNow();
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+const p33f2 = await themeNow();
+check("33f: Appearance starts on Auto (light page here) and Dark pins a dark page", p33f0.attr === "" && p33f0.bg === "rgb(246, 246, 243)" && p33fPressed === "dark" && p33f1.attr === "dark" && p33f1.bg === "rgb(14, 16, 20)" && p33f1.bar === "#0e1014", JSON.stringify({ p33f0, p33fPressed, p33f1 }));
+check("33g: the Dark choice survives a reload and a demo-data reset", p33f2.attr === "dark" && p33f2.bg === "rgb(14, 16, 20)", JSON.stringify(p33f2));
+await page.click('[data-action="menu-open"]'); await sleep(200);
+await page.click('#menu [data-action="appearance"][data-value="auto"]'); await sleep(200);
+await page.click('.menu-head [data-action="menu-close"]'); await sleep(200);
+const p33h = await themeNow();
+check("33h: Auto follows the device again", p33h.attr === "" && p33h.bg === "rgb(246, 246, 243)" && p33h.bar === "#f6f6f3", JSON.stringify(p33h));
 await page.evaluate(() => { DispatchStore.resetToSeed(); });
 
 check("no page errors", errors.length === 0, errors.join(" | ").slice(0, 300));

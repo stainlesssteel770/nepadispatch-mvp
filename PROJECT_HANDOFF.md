@@ -44,7 +44,9 @@ Fix 7 — secondary control sizes (UI/UX test v2, Finding 8, sev 2; owner-approv
 
 Fix 8 — footer spacing (UI/UX test v2, Finding 9, sev 1; owner-approved 2026-11-23, Batch C): the last call card now sits 52px above the footer (was 28px) at every width — the Calls list gets a deeper main bottom pad, compensated by dropping the footer's bottom margin on Calls only so the document height and max-scroll geometry are unchanged. Footer text, card layout and bottom nav unchanged. PUSHED 2026-11-23 (commit 03302f8f) and live-verified; `?v=20261123-fix8`, 276/276 smoke checks. See "Fix 8 — footer spacing — 2026-11-23" below.
 
-Polish pass 2 (review + redesign, 2026-11-25): full review, broken/rough flows fixed, and a cleaner mobile-first look on top of the existing layout. Card colour meanings, labels and every settled owner decision unchanged. ON BRANCH `polish/review-and-redesign`, NOT merged (merging changes the live Pages site); `?v=20261125-polish`, 292/292 smoke checks; also adds on-scene status and Calls search. See "Polish pass 2 — 2026-11-25" below.
+Polish pass 2 (review + redesign, 2026-11-25): full review, broken/rough flows fixed, and a cleaner mobile-first look on top of the existing layout. Card colour meanings, labels and every settled owner decision unchanged. MERGED to main 2026-11-25 (PR #1, commit 96f46ae) and live-verified; `?v=20261125-polish`, 292/292 smoke checks; also adds on-scene status and Calls search. See "Polish pass 2 — 2026-11-25" below.
+
+New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261129-newlook`, 300/300 smoke checks. See "New look — 2026-11-29" below.
 
 ## Architecture
 
@@ -57,7 +59,8 @@ Plain HTML/CSS/JS, no build step, no framework, no network calls.
   apple-touch-icon, favicon.
 - `manifest.webmanifest` — PWA manifest (name "Dispatch MVP",
   short_name "Dispatch", display standalone, theme/background
-  `#16233f`, icons 192 + 512 + 512 maskable).
+  `#f6f6f3` since the 2026-11-29 new look (was `#16233f`), icons
+  192 + 512 + 512 maskable).
 - `sw.js` — service worker: app-shell cache only (versioned cache
   name `dispatch-mvp-20261117-pwa`; precaches index/styles/app/seed/
   manifest/icons; deletes old caches on activate; navigations
@@ -2186,3 +2189,80 @@ stats tiles keep their labels.
   defined" around the draft put-out step) and passed on rerun; the
   same crash happened once on the untouched baseline, so it is an
   existing harness flake, not caused by this work.
+
+## New look — 2026-11-29 (re-skin + Railway ideas)
+
+Owner's ask: "rebuild with the new look borrowing the railway best
+ideas", after approving the preview page ("NepaDispatch New Look")
+and a read-only look around the Railway reference app (no data from
+it is in this repo).
+
+### What changed — look (styles.css, "New look" layer, loaded last)
+- Tokens use `light-dark()` with `color-scheme: light dark`, so the
+  whole app follows the device's light or dark mode. Warm off-white
+  page, white surfaces, soft shadows, one calm blue (#2563eb light /
+  #7aa2ff dark), sentence-case section labels, system font.
+- Header is light and translucent (was solid navy); the test-data tag
+  is a small amber chip; the warning line is quiet grey text.
+- Call cards: the same colour meanings, shown as soft tints with a
+  6px coloured LEFT edge instead of solid fills. Neutral = white, no
+  edge. Urgent = red tint + red edge. Covered = blue tint + blue edge,
+  white pills with blue text. Urgent + covered = red tint + red edge,
+  solid blue pills (#2563eb, decided). Draft = gray tint, plain gray
+  strip (#b9bfc9), gray pin (#8a94a6). Closed = navy tint, blue strip
+  (#2563eb) carrying the town vertically, blue pin (#4d8dff), white
+  pills with #1d4ed8 text, border colour #2563eb (zero width). The
+  strip moved from the right edge to the left edge. Backup needed is
+  a violet chip (no extra edge). Action bar: hairline on top, quiet
+  labels, Close in green text (no green fill).
+- Bottom tab bar floats as a rounded translucent bar; the nav box
+  itself stays full width and fixed at the viewport bottom (checks
+  measure it); the visible bar is its `::before`. The nav ignores
+  taps outside its buttons (`pointer-events`), so the gap around the
+  bar never swallows a tap. New call is a blue rounded button.
+- Dialog is a rounded sheet that slides up; menu slides in. Both
+  animations use `backwards` fill so the sheet never keeps a
+  transform (a transform would trap the toast inside the sheet).
+  `prefers-reduced-motion` turns them off.
+- Browser bar colour (theme-color) and the manifest follow the new
+  page colour: #f6f6f3 light, #0e1014 dark (two media-tagged metas).
+
+### What changed — Railway ideas (app.js, seed.js)
+- Navigate: the call sheet leads with one full-width blue Navigate
+  button (opens the address in Maps, same link as before); Call
+  caller sits under it only when the caller is visible.
+- Cross streets: optional `crossStreets` field on a call — New call
+  form (after Address), Review summary, saved by `createCall` and
+  `updateDraft`, kept by draft capture / edit draft, shown under the
+  address on the card and the sheet, and searchable on Calls. Two
+  seed calls carry fake cross streets.
+- Calls counts: Open / Covered / Closed counts above the Calls list
+  (counts open calls only, so drafts never show to members).
+- Appearance: Auto / Light / Dark in the menu. A device preference,
+  kept by the Store under its own key (`dispatch-mvp-state-v1-
+  appearance`, absent = Auto), so Reset demo data and Clear my data
+  leave it alone. Sets `data-theme` on `<html>`.
+- Skipped on purpose: the dispatcher split list + detail view (the
+  app is one dialog at a time, decided) and anything that would
+  reverse a settled decision.
+
+### Settled decisions — none changed
+Colour meanings, unit codes on pills, Close label + confirm toast +
+Undo, Cancel on dialogs, toasts under the header, 48px secondary
+controls, member Home on one 390x844 screen, hide-don't-disable.
+
+### Tests — 300/300
+- Updated on purpose: 20a (theme colour #f6f6f3), 20b (cache
+  `dispatch-mvp-20261129-newlook`), 22a/22b (tappable viewport now
+  ends at the measured tab-bar top, not a fixed 787px), 30f (first
+  card top 435-480px: the counts strip sits above the search box).
+- New section 33 (8 checks): cross streets through New call, Review,
+  store, card and search; Calls counts match the calls; Navigate is a
+  full-width Maps link on the sheet; Appearance Auto/Dark/Auto, and
+  Dark survives a reload and a demo reset.
+- Screenshots at 390x844 in light and dark: Home, Calls, call sheet,
+  New call, menu, member Home.
+
+### Asset version
+`20261129-newlook` (sw.js cache name and every `?v=` in index.html).
+
