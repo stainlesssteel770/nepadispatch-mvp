@@ -46,7 +46,7 @@ Fix 8 — footer spacing (UI/UX test v2, Finding 9, sev 1; owner-approved 2026-1
 
 Polish pass 2 (review + redesign, 2026-11-25): full review, broken/rough flows fixed, and a cleaner mobile-first look on top of the existing layout. Card colour meanings, labels and every settled owner decision unchanged. MERGED to main 2026-11-25 (PR #1, commit 96f46ae) and live-verified; `?v=20261125-polish`, 292/292 smoke checks; also adds on-scene status and Calls search. See "Polish pass 2 — 2026-11-25" below.
 
-New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261130-nobanner`, 339/339 smoke checks. See "New look — 2026-11-29", "Equipment picker + staff Home — 2026-11-29", "Review batch — 2026-11-29" and "No new-call banner — 2026-11-29" below.
+New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261130-secfix`, 345/345 smoke checks. See "New look — 2026-11-29", "Equipment picker + staff Home — 2026-11-29", "Review batch — 2026-11-29", "No new-call banner — 2026-11-29" and "UX review security fixes — 2026-11-30" below.
 
 ## Architecture
 
@@ -2434,3 +2434,37 @@ calls/incidents." ON BRANCH `redesign/new-look`, NOT merged.
 
 ### Asset version
 `20261130-nobanner` (sw.js cache name and every `?v=` in index.html).
+
+## UX review security fixes — 2026-11-30
+
+The owner sent a UX review of the try-it page (version 1795991225-ce88)
+with no other words. Its two severity-4 findings that apply to this
+test were real and are fixed here; the rest was sent back to the owner
+as a short list to choose from. ON BRANCH `redesign/new-look`, NOT merged.
+
+- **Maps links (review R3 / H7):** a `javascript:` link saved as the
+  Maps link ran when Navigate was tapped. Now only https links on
+  Google Maps (google.<tld>/maps, maps.google.<tld>, maps.app.goo.gl,
+  goo.gl/maps) or Apple Maps (maps.apple.com) are accepted on New call,
+  draft edits and Edit call; anything else gets an inline error. A bad
+  link already saved or arriving in an imported file is dropped on
+  load. Navigate goes to the Maps link, then the coordinates (when they
+  read as "lat, lng"), then the address.
+- **Export (review R4):** Export my data used to download everything,
+  including callers the person can't see. The file now holds only what
+  that person may see: caller name and phone are blanked on calls they
+  can't see the caller on (and the name is blanked in timeline lines,
+  the activity log and loan borrowers there), caller flags are kept
+  only for callers they can see; a member's file also leaves out
+  address notes, drafts and other members' requests. Dispatchers and
+  coordinators still get everything. Super admin can't see callers in
+  the app, so their file leaves callers out too.
+
+### Tests — 345/345
+New section 37 (6 checks): Maps link allow-list; import drops a bad
+link; Navigate uses coordinates; member export leaves out hidden
+callers, flags, notes and drafts; member export keeps a caller they
+responded to; dispatcher export keeps everything.
+
+### Asset version
+`20261130-secfix`.

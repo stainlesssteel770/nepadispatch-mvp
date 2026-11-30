@@ -1684,8 +1684,8 @@ const swOk = await page.evaluate(async () => {
   const keys = await cache.keys();
   return { supported: true, active: !!reg.active, caches: names, entries: keys.map((k) => { const u = new URL(k.url); return (u.pathname.split("/").pop() || "root") + u.search; }) };
 });
-check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261130-nobanner"), JSON.stringify(swOk));
-check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261130-nobanner", "app.js?v=20261130-nobanner", "seed.js?v=20261130-nobanner", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
+check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261130-secfix"), JSON.stringify(swOk));
+check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261130-secfix", "app.js?v=20261130-secfix", "seed.js?v=20261130-secfix", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
 await page.setOfflineMode(true);
 await page.reload({ waitUntil: "domcontentloaded" });
 await sleep(600);
@@ -3130,6 +3130,55 @@ await page.type("#ask-input", "$40 cash, handed to the responder at the scene");
 await page.click('#ask-form button[type="submit"]'); await sleep(300);
 const p36x = await page.evaluate(() => { const c = [...document.querySelectorAll(".card")].find((x) => x.innerText.includes("Loan — Spare tire")); return { text: c.innerText, ev: DispatchStore.call("c4").events.map((e) => e.text).filter((t) => /Collateral notes updated/.test(t)).length }; });
 check("36x: Edit collateral notes opens a notes box with the saved notes and saves the change", p36x0.title === "Collateral notes" && /\$40 cash deposit/.test(p36x0.ta || "") && /Collateral notes: \$40 cash, handed to the responder/.test(p36x.text) && p36x.ev === 1, JSON.stringify({ p36x0, p36x }));
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+
+// 37. UX review security fixes (2026-11-30): Maps links must be https
+// Google or Apple Maps links, and an export holds only what you can see.
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+await setRole("u-disp");
+const p37a = await page.evaluate(() => {
+  const base = { nature: "Flat Tire", address: "1 Test St, Kingston, PA", callerName: "Test Caller", callerPhone: "555-0199", alertKind: "normal" };
+  const tryLink = (l, k) => DispatchStore.createCall(Object.assign({}, base, { mapsLink: l, idemKey: "k37-" + k }));
+  return {
+    js: tryLink("javascript:alert(document.domain)", 1).ok,
+    other: tryLink("https://evil.example/maps?q=1", 2).ok,
+    http: tryLink("http://maps.google.com/?q=1", 3).ok,
+    google: tryLink("https://www.google.com/maps/place/Kingston,+PA", 4).ok,
+    short: tryLink("https://maps.app.goo.gl/abc123", 5).ok,
+    apple: tryLink("https://maps.apple.com/?q=41.27,-75.88", 6).ok,
+    err: tryLink("javascript:alert(1)", 7).error,
+  };
+});
+check("37a: a Maps link must be an https Google or Apple Maps link (javascript: and other sites refused)", !p37a.js && !p37a.other && !p37a.http && p37a.google && p37a.short && p37a.apple && /Google Maps or Apple Maps/.test(p37a.err || ""), JSON.stringify(p37a));
+const p37b = await page.evaluate(() => {
+  const st = JSON.parse(JSON.stringify(DispatchStore.state));
+  st.calls[0].mapsLink = "javascript:alert(document.domain)";
+  const r = DispatchStore.importJSON(JSON.stringify(st));
+  return { ok: r.ok, link: DispatchStore.state.calls[0].mapsLink };
+});
+check("37b: an imported file can't bring in a javascript: Maps link", p37b.ok && p37b.link === "", JSON.stringify(p37b));
+await page.evaluate(() => { DispatchStore.resetToSeed(); const c = DispatchStore.call("c1"); c.coordinates = "41.2743, -75.8835"; DispatchStore.save(); });
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+await setRole("u-disp"); await goTab("calls");
+await openCard("INC-1042");
+const p37c = await page.evaluate(() => { const a = [...document.querySelectorAll("#dlg a")].find((x) => /Navigate/.test(x.innerText)); return a ? a.getAttribute("href") : ""; });
+check("37c: Navigate uses the coordinates when a call has them", /query=41\.2743%2C-75\.8835/.test(p37c), p37c);
+await closeDlg();
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+await setRole("u-m4");
+const p37d = await page.evaluate(() => {
+  const j = DispatchStore.exportJSON(); const d = JSON.parse(j);
+  return { phones: (j.match(/555-010\d/g) || []), names: ["Avi Demo", "Ben Demo", "Chaim Demo", "Dana Demo"].filter((n) => j.includes(n)), flags: d.flaggedCallers.length, notes: Object.keys(d.addressNotes).length, drafts: d.calls.filter((c) => c.status === "draft").length };
+});
+check("37d: a member's export leaves out every caller they can't see, caller flags, address notes and drafts", p37d.phones.length === 0 && p37d.names.length === 0 && p37d.flags === 0 && p37d.notes === 0 && p37d.drafts === 0, JSON.stringify(p37d));
+await setRole("u-m2");
+const p37e = await page.evaluate(() => { const j = DispatchStore.exportJSON(); return { c4: j.includes("555-0104"), c1: j.includes("555-0101") }; });
+check("37e: a member's export keeps the caller on a call they responded to", p37e.c4 && !p37e.c1, JSON.stringify(p37e));
+await setRole("u-disp");
+const p37f = await page.evaluate(() => { const j = DispatchStore.exportJSON(); const d = JSON.parse(j); return { all: ["555-0101", "555-0102", "555-0103", "555-0104"].every((p) => j.includes(p)), flags: d.flaggedCallers.length }; });
+check("37f: a dispatcher's export keeps everything they can see", p37f.all && p37f.flags === 1, JSON.stringify(p37f));
 await page.evaluate(() => { DispatchStore.resetToSeed(); });
 
 check("no page errors", errors.length === 0, errors.join(" | ").slice(0, 300));

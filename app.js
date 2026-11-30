@@ -438,6 +438,33 @@ function deriveCallEvents(c) {
 // whether collateral was collected. Older five-step loans map across.
 var LOAN_OLD = { "created": "out", "released": "out", "picked-up": "out", "returned": "returned", "closed": "returned" };
 // One place for every load-time repair, used by load, import and seed.
+// Maps links (UX review R3, 2026-11-30): only https links on Google or
+// Apple Maps hosts are kept. Anything else (a javascript: link, another
+// site) is refused on save and dropped on load or import, so Navigate
+// can never run code or send a responder somewhere else.
+function isSafeMapsLink(u) {
+  if (!u) return true;
+  var url; try { url = new URL(String(u).trim()); } catch (e) { return false; }
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return false;
+  var h = url.hostname.toLowerCase();
+  if (h === "maps.apple.com" || h === "maps.app.goo.gl" || h === "goo.gl") return h !== "goo.gl" || /^\/maps\//.test(url.pathname);
+  // google.com, google.co.uk, google.ca … with /maps, or maps.google.*
+  if (/^(www\.)?google\.[a-z.]{2,6}$/.test(h)) return /^\/maps(\/|$|\?)/.test(url.pathname + (url.search ? "?" : ""));
+  return /^maps\.google\.[a-z.]{2,6}$/.test(h);
+}
+var MAPS_LINK_ERROR = "The Maps link must be a Google Maps or Apple Maps link starting with https://. Leave it empty if you don't have one.";
+// Navigate goes to the Maps link, then the coordinates, then the address.
+function coordsQuery(s) {
+  var m = String(s || "").match(/^\s*(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$/);
+  if (!m) return "";
+  var lat = +m[1], lng = +m[2];
+  return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? lat + "," + lng : "";
+}
+function navUrl(c) {
+  if (c.mapsLink && isSafeMapsLink(c.mapsLink)) return c.mapsLink;
+  var q = coordsQuery(c.coordinates) || c.address;
+  return "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(q);
+}
 function migrateState(state) {
   var changed = backfillSeedUnits(state);
   if (backfillEquipTags(state)) changed = true;
@@ -446,6 +473,7 @@ function migrateState(state) {
   var prev = Store.state; Store.state = state;
   (state.calls || []).forEach(function (c) {
     if (!Array.isArray(c.events)) { c.events = deriveCallEvents(c); changed = true; }
+    if (c.mapsLink && !isSafeMapsLink(c.mapsLink)) { c.mapsLink = ""; changed = true; }
     if (c.vehicleColor === undefined) { c.vehicleColor = ""; changed = true; }
     if (c.plate === undefined) { c.plate = ""; changed = true; }
   });
@@ -509,7 +537,36 @@ var Store = {
     s.callNatures = clone(window.DISPATCH_SEED.callNatures);
     this.save();
   },
-  exportJSON: function () { return JSON.stringify(this.state, null, 2); },
+  // Export (UX review R4, 2026-11-30): the file holds only what this
+  // person may see. Caller name and phone are left out of every call
+  // they can't see the caller on, and so are caller flags; members'
+  // files also leave out address notes and other members' requests.
+  exportJSON: function () {
+    var me = this.me(), self = this;
+    var out = clone(this.state);
+    if (!me) return JSON.stringify(out, null, 2);
+    var seen = {}, seenNames = {}, hiddenNames = [], hiddenCalls = {};
+    out.calls.forEach(function (c) {
+      var orig = self.call(c.id);
+      if (orig && self.canSeeCaller(orig, me.id)) { seen[phoneKey(c.callerPhone)] = true; seenNames[c.callerName] = true; return; }
+      if (c.callerName) hiddenNames.push(c.callerName);
+      hiddenCalls[c.id] = true;
+      c.callerName = ""; c.callerPhone = ""; c.callerHidden = true;
+    });
+    // A hidden caller's name can also sit in a timeline line or the
+    // activity log (loans are to the caller); blank it there too.
+    var scrub = function (t) { hiddenNames.forEach(function (n) { if (n && !seenNames[n]) t = t.split(n).join("(caller)"); }); return t; };
+    out.calls.forEach(function (c) { (c.events || []).forEach(function (e) { e.text = scrub(e.text); }); });
+    (out.activityLog || []).forEach(function (l) { l.text = scrub(l.text); });
+    (out.loans || []).forEach(function (l) { if (hiddenCalls[l.callId]) l.borrower = ""; });
+    out.flaggedCallers = (out.flaggedCallers || []).filter(function (f) { return seen[f.phone]; });
+    if (me.role === "member") {
+      out.addressNotes = {};
+      out.calls = out.calls.filter(function (c) { return c.status !== "draft"; });
+      out.hiddenRequests = (out.hiddenRequests || []).filter(function (r) { return r.requesterId === me.id; });
+    }
+    return JSON.stringify(out, null, 2);
+  },
   importJSON: function (text) {
     var data;
     try { data = JSON.parse(text); } catch (e) { return { ok: false, error: "That file is not valid JSON." }; }
@@ -607,6 +664,7 @@ var Store = {
     if (!data.nature || !data.address || !data.callerName) { var e1 = callRequiredError(data); return { ok: false, error: e1 }; }
     var digits = (data.callerPhone || "").replace(/\D/g, "");
     if (digits.length < 7) return { ok: false, error: "Enter a valid callback number (at least 7 digits)." };
+    if (!isSafeMapsLink(data.mapsLink)) return { ok: false, error: MAPS_LINK_ERROR };
     var call = {
       id: uid("c"), incident: "INC-" + (this.state.nextIncident++),
       nature: data.nature, status: data.status || "open",
@@ -657,6 +715,7 @@ var Store = {
     if (e2) return { ok: false, error: e2 };
     var digits = (data.callerPhone || "").replace(/\D/g, "");
     if (digits.length < 7) return { ok: false, error: "Enter a valid callback number (at least 7 digits)." };
+    if (!isSafeMapsLink(data.mapsLink)) return { ok: false, error: MAPS_LINK_ERROR };
     c.nature = data.nature; c.address = data.address; c.crossStreets = data.crossStreets || ""; c.vehicle = data.vehicle || "";
     c.vehicleColor = data.vehicleColor || ""; c.plate = data.plate || "";
     c.callerName = data.callerName; c.callerPhone = data.callerPhone;
@@ -687,6 +746,7 @@ var Store = {
     var e2 = callRequiredError(data);
     if (e2) return { ok: false, error: e2 };
     if (phoneKey(data.callerPhone).length < 7) return { ok: false, error: "Enter a valid callback number (at least 7 digits)." };
+    if (!isSafeMapsLink(data.mapsLink)) return { ok: false, error: MAPS_LINK_ERROR };
     var FIELDS = [["nature", "call nature"], ["address", "address"], ["crossStreets", "cross streets"], ["vehicle", "vehicle"],
       ["vehicleColor", "colour"], ["plate", "plate"], ["callerName", "caller name"], ["callerPhone", "callback number"],
       ["notes", "notes"], ["coordinates", "coordinates"], ["mapsLink", "maps link"]];
@@ -1178,7 +1238,7 @@ function callCard(c) {
         return '<span class="pill">' + esc(responderLabel(u)) + " · " + esc(etaText) + "</span>";
       }).join("")
     : '<span class="pill dim">' + (isOpen || c.status === "draft" ? "No one yet" : "No responders") + "</span>";
-  var mapsUrl = c.mapsLink || ("https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(c.address));
+  var mapsUrl = navUrl(c);
   var bar = '<div class="card-bar">';
   if (isOpen && Store.can("assign")) {
     bar += '<button class="bar-seg" data-action="add-member" data-id="' + c.id + '" aria-label="Add a member to this call">' + ICONS.userPlus + "<span>Add</span></button>";
@@ -1921,7 +1981,7 @@ function callDetailHTML(c) {
       (myReqs.length ? myReqs[0] : null);
   }
   var tel = canSee ? esc(c.callerPhone.replace(/[^0-9+]/g, "")) : "";
-  var mapsUrl = c.mapsLink || ("https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(c.address));
+  var mapsUrl = navUrl(c);
 
   var chips = ['<span class="badge st-' + esc(c.status) + '">' + esc(statusText(c)) + "</span>"];
   if (c.urgent) chips.push('<span class="badge urgent">Urgent</span>');
@@ -1950,7 +2010,7 @@ function callDetailHTML(c) {
     "<dt>Vehicle</dt><dd>" + esc(vehicleText(c) || "—") + "</dd>" +
     "<dt>Notes</dt><dd>" + esc(c.notes || "—") + "</dd>";
   if (c.coordinates) h += "<dt>Coordinates</dt><dd>" + esc(c.coordinates) + "</dd>";
-  if (c.mapsLink) h += '<dt>Maps link</dt><dd><a href="' + esc(c.mapsLink) + '" target="_blank" rel="noopener">' + esc(c.mapsLink) + "</a></dd>";
+  if (c.mapsLink && isSafeMapsLink(c.mapsLink)) h += '<dt>Maps link</dt><dd><a href="' + esc(c.mapsLink) + '" target="_blank" rel="noopener">' + esc(c.mapsLink) + "</a></dd>";
   if (canSee) {
     h += "<dt>Caller</dt><dd>" + esc(c.callerName) + " — <a href=\"tel:" + tel + "\">" + esc(c.callerPhone) + "</a>" + repeatCallerHTML(c) + "</dd>";
   } else if (c.status === "closed") {
@@ -2318,6 +2378,7 @@ function viewData() {
     '<div class="attention"><strong>Test data only.</strong> This prototype runs on your own device with fake seed data. Do not enter real live-dispatch caller or member data here — use invented test data only. Nothing in this app is shared with anyone. There is no server, so hiding caller details here does <em>not</em> prove they would be kept private on a real system.</div>' +
     "<h2>Your data vs the fake seed</h2><p>Everything you add or change in this app is stored in your browser (localStorage, keys starting <code>dispatch-mvp-</code>) and survives reloads. The fake seed is only the starting point.</p>" +
     '<button class="btn" data-action="data-export">Export my data (JSON download)</button>' +
+    '<p class="muted">The file holds only what you can see: caller details you can’t see are left out.</p>' +
     (canReset
       ? '<form id="import-form"><label for="import-file">Import data from a JSON file (replaces everything)</label><input type="file" id="import-file" name="file" accept=".json,application/json"><div><button class="btn" type="submit">Import</button></div></form>' +
         '<button class="btn secondary" data-action="data-reset">Reset to fake seed data</button>' +
