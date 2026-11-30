@@ -1416,19 +1416,16 @@ function render() {
   // The banner shows the most recent live alert as one compact line
   // (plus a "+N more" count); dismiss hides every live alert shown.
   var banner = $("#alert-banner");
-  var DAY = 24 * 3600 * 1000;
   var dismissed = Store.state.dismissedAlerts || [];
-  if (me.role === "super-admin") { banner.hidden = true; App.bannerAlertIds = []; }
+  if (me.role === "super-admin") { banner.hidden = true; banner.innerHTML = ""; App.bannerAlertIds = []; }
   else {
     var visible = Store.state.alerts.filter(function (a) {
       if (dismissed.indexOf(a.id) !== -1) return false;
-      if (a.kind === "call") {
-        if (Date.now() - new Date(a.at).getTime() > DAY) return false;
-        // A new-call alert is a live claim about an open call: once
-        // the call closes, the alert must stop surfacing (D2, pass 5).
-        var cc = Store.call(a.callId);
-        return cc && cc.status === "open";
-      }
+      // New calls no longer show in the banner (owner, 2026-11-29:
+      // "Don't need the banner on top showing new calls/incidents").
+      // New-call alerts are still recorded; the banner is for backup
+      // requests only.
+      if (a.kind === "call") return false;
       if (a.kind !== "backup") return true;
       var c = Store.call(a.callId);
       return c && c.status === "open" && c.backupNeeded;
@@ -1445,7 +1442,7 @@ function render() {
         // names are on the call detail). A backup alert for another
         // call is not the line shown, so no sub-line for it.
         (visible[0].kind === "backup" ? '<div class="banner-sub">Backup requested — all ' + esc(joinAnd(Store.backupRecipientRoles().map(function (r) { return r + "s"; }))) + " alerted</div>" : "");
-    } else banner.hidden = true;
+    } else { banner.hidden = true; banner.innerHTML = ""; }
   }
   var v = $("#view");
   // Fix 8 (v2 test, Finding 9): the current view is exposed on <main>

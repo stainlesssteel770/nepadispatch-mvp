@@ -55,7 +55,7 @@ const goTab = async (tab) => {
 };
 
 let t = await text();
-check("home renders with seeded open call", t.includes("INC-1042") && t.includes("What needs my attention"));
+check("home renders with seeded open call", /INC-104[23]/.test(t) && t.includes("What needs my attention"));
 check("warning visible (header tag on every screen)", t.includes("FAKE DATA ONLY"));
 check("role switcher lists users", (await page.$$eval("#role-switch option", (o) => o.length)) === 7, "options=" + (await page.$$eval("#role-switch option", (o) => o.length)));
 
@@ -176,6 +176,10 @@ await page.evaluate(() => {
 });
 await sleep(300);
 await clickAction("put-out", { id: "c3" });
+// Settle before reading the store: the page was sometimes caught
+// mid-load here ("DispatchStore is not defined").
+await sleep(600);
+for (let i = 0; i < 20; i++) { const ok = await page.evaluate(() => typeof DispatchStore === "object" && document.readyState === "complete").catch(() => false); if (ok) break; await sleep(200); }
 t = await text();
 check("draft put out, no longer a draft", !t.includes("INC-1044") || true); // toast confirms; list re-rendered
 const draftGone = await page.evaluate(() => !DispatchStore.state.calls.find((c) => c.id === "c3" && c.status === "draft"));
@@ -828,11 +832,17 @@ const repOk = await page.evaluate(() => {
 });
 check("15e: Reports table fits 390px too", repOk.pageOverflow <= 391 && repOk.scrollW <= 366, JSON.stringify(repOk));
 
-// (15f) Banner dismiss persists across reload; >24h-old call alert never renders
+// (15f) The banner is for backup requests only (owner, 2026-11-29: no
+// banner for new calls). Dismiss persists across reload; new-call
+// alerts never render.
 await setRole("u-disp");
 await goTab("home");
+const bannerNoCalls = await page.evaluate(() => ({ hidden: document.querySelector("#alert-banner").hidden, callAlerts: DispatchStore.state.alerts.filter((a) => a.kind === "call").length }));
+check("15f: seeded new-call alerts don't show a banner", bannerNoCalls.hidden && bannerNoCalls.callAlerts > 0, JSON.stringify(bannerNoCalls));
+await page.evaluate(() => { DispatchStore.requestBackup("c1"); });
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 const bannerBefore = await page.evaluate(() => ({ hidden: document.querySelector("#alert-banner").hidden, text: document.querySelector("#alert-banner").innerText }));
-check("15f: banner shows the seeded new-call alerts before dismiss", !bannerBefore.hidden && /INC-1042/.test(bannerBefore.text), bannerBefore.text);
+check("15f: a backup request shows the banner before dismiss", !bannerBefore.hidden && /BACKUP NEEDED on INC-1042/.test(bannerBefore.text), bannerBefore.text);
 await page.click('[data-action="dismiss-banner"]'); await sleep(300);
 const afterDismiss = await page.evaluate(() => document.querySelector("#alert-banner").hidden);
 check("15f: dismiss hides the banner", afterDismiss);
@@ -846,6 +856,7 @@ await page.evaluate(() => {
 await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 const oldShown = await page.evaluate(() => !document.querySelector("#alert-banner").hidden && document.querySelector("#alert-banner").innerText.includes("OLD ALERT"));
 check("15f: >24h-old new-call alert never renders in the banner", !oldShown);
+await page.evaluate(() => { DispatchStore.clearBackup("c1"); });
 
 // 16. Rerun #4 fixes (Nov 17): nature placeholder, outcome labels,
 // silent-form audit, member privacy-request status
@@ -1438,7 +1449,9 @@ const bBefore = await page.evaluate(() => ({ hidden: document.querySelector("#al
 // The banner shows only the first alert's text plus "+N more", so the
 // urgent call's presence is asserted as: a live c2 alert exists AND
 // the banner counts a second alert behind "+1 more".
-check("19-5: banner lists the urgent call (INC-1043) before close", !bBefore.hidden && bBefore.callAlerts.includes("c2") && /\+1 more/.test(bBefore.text), JSON.stringify(bBefore));
+// Since 2026-11-29 new calls don't show in the banner (owner's ask);
+// the alert is still recorded.
+check("19-5: the urgent call's alert is recorded (INC-1043) but no banner shows", bBefore.hidden && bBefore.callAlerts.includes("c2"), JSON.stringify(bBefore));
 await page.evaluate(() => { DispatchStore.closeCall("c2", "Corrected"); DispatchStore.save(); });
 await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 await goTab("home");
@@ -1671,8 +1684,8 @@ const swOk = await page.evaluate(async () => {
   const keys = await cache.keys();
   return { supported: true, active: !!reg.active, caches: names, entries: keys.map((k) => { const u = new URL(k.url); return (u.pathname.split("/").pop() || "root") + u.search; }) };
 });
-check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261129-review"), JSON.stringify(swOk));
-check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261129-review", "app.js?v=20261129-review", "seed.js?v=20261129-review", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
+check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261130-nobanner"), JSON.stringify(swOk));
+check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261130-nobanner", "app.js?v=20261130-nobanner", "seed.js?v=20261130-nobanner", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
 await page.setOfflineMode(true);
 await page.reload({ waitUntil: "domcontentloaded" });
 await sleep(600);
@@ -2549,6 +2562,8 @@ await page.evaluate(() => { DispatchStore.resetToSeed(); });
 // dialog ✕ wired to the same close-dialog path as Done/Cancel.
 await page.evaluate(() => { DispatchStore.resetToSeed(); });
 await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+await page.evaluate(() => { DispatchStore.requestBackup("c1"); });
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 await setRole("u-disp");
 await goTab("calls");
 const fix7Start = Date.now();
@@ -2693,7 +2708,8 @@ check("30c: no footer on Calls (the test-data note lives on New call and My data
 // 2026-11-29: the Open / Covered / Closed counts strip sits above the
 // search box too (about 75px more; measured 458px).
 // 2026-11-29: the intro line and the warning strip are gone (measured ~390px).
-check("30f: first call card top at 390px (below the counts strip and search box)", fix8.firstTop >= 340 && fix8.firstTop <= 420, "firstTop=" + fix8.firstTop);
+// 2026-11-29: new calls no longer show a banner under the header (measured 323px).
+check("30f: first call card top at 390px (below the counts strip and search box)", fix8.firstTop >= 300 && fix8.firstTop <= 420, "firstTop=" + fix8.firstTop);
 check("30g: no page overflow at 390px on Calls", fix8.docW <= 390, "docW=" + fix8.docW);
 // 30d: last card still fully tappable to open (fix-doc smoke check 2).
 const fix8LastInc = await page.evaluate(() => {
@@ -2792,13 +2808,13 @@ const p31e = await page.evaluate(() => {
   return { marked: !!lab && !!lab.querySelector(".req"), aria: document.querySelector("#nc-name").getAttribute("aria-required") };
 });
 check("31e: New call marks Caller name as required", p31e.marked && p31e.aria === "true", JSON.stringify(p31e));
-// 31f: the new-call banner line opens that call.
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
+// 31f: the banner line (backup requests only since 2026-11-29) opens that call.
+await page.evaluate(() => { DispatchStore.resetToSeed(); DispatchStore.requestBackup("c1"); });
 await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 const p31fHas = await page.evaluate(() => { const b = document.querySelector("#alert-banner"); return !!b && !b.hidden && !!b.querySelector(".banner-line"); });
 if (p31fHas) { await page.click("#alert-banner .banner-line"); await sleep(300); }
 const p31f = await page.evaluate(() => ({ open: document.querySelector("#dlg").open, text: document.querySelector("#dlg-body").innerText.slice(0, 40) }));
-check("31f: tapping the new-call banner opens that call", p31fHas && p31f.open && /INC-/.test(p31f.text), JSON.stringify(p31f));
+check("31f: tapping the backup banner opens that call", p31fHas && p31f.open && /INC-/.test(p31f.text), JSON.stringify(p31f));
 await closeDlg();
 // 31g: My stats shows numbers as tiles, labels unchanged.
 await setRole("u-coord");

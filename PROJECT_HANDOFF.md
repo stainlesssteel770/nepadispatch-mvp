@@ -46,7 +46,7 @@ Fix 8 — footer spacing (UI/UX test v2, Finding 9, sev 1; owner-approved 2026-1
 
 Polish pass 2 (review + redesign, 2026-11-25): full review, broken/rough flows fixed, and a cleaner mobile-first look on top of the existing layout. Card colour meanings, labels and every settled owner decision unchanged. MERGED to main 2026-11-25 (PR #1, commit 96f46ae) and live-verified; `?v=20261125-polish`, 292/292 smoke checks; also adds on-scene status and Calls search. See "Polish pass 2 — 2026-11-25" below.
 
-New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261129-review`, 338/338 smoke checks. See "New look — 2026-11-29", "Equipment picker + staff Home — 2026-11-29" and "Review batch — 2026-11-29" below.
+New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261130-nobanner`, 339/339 smoke checks. See "New look — 2026-11-29", "Equipment picker + staff Home — 2026-11-29", "Review batch — 2026-11-29" and "No new-call banner — 2026-11-29" below.
 
 ## Architecture
 
@@ -211,6 +211,8 @@ localStorage, with “Reset to fake seed data”, “Clear all my data”
 **Added 2026-11-23 (owner answers to the UI/UX test v2 open questions):** Q1-A — reopening a call restores the backup request too; close-clears-backup is a BUG, not intended (reopen is settled to restore state as it was). To be fixed as its own item (Batch A). Q2-B — the checkmark button label changes from "Correct" to "Close" (checkmark kept); the confirm toast still asks the outcome (Corrected / Not corrected / Cancelled). To be fixed as its own item (Batch A). Q3 — the builder's 390px browser measurements are enough; no real-phone re-check of the Decided log / first-card top / Home height is needed before calling the fixes done.
 
 **Added 2026-11-25 (owner said yes to two new features):** On-scene status — a responder taps "I’m on scene" on the call sheet (undo: "Not on scene yet"); a dispatcher/coordinator can mark or undo any responder. The pill then reads "PA-05 · On scene" (card colours unchanged), the sheet shows "On scene since …", and each change is logged. ETA itself is still not editable. Calls search — one box on the Calls tab matching incident, address, town, nature, vehicle, notes, status/outcome, responder names and unit codes; caller name/number are searchable only for users who can see them, so search never reveals a hidden caller (UI-only, like every rule here).
+
+**Changed 2026-11-29 (owner: "Don't need the banner on top showing new calls/incidents"):** the banner under the header no longer shows new or newly urgent calls; it shows only backup requests (with their dismiss ✕). New-call alerts are still recorded in the data. Supersedes the earlier banner behaviour for new calls. See "No new-call banner — 2026-11-29".
 
 **Added 2026-11-29, review batch (owner's yes to each item):** dispatchers can edit a call, open or closed (making an open call urgent alerts everyone again); every call has a timeline; repeat callers show their earlier calls; flagged callers show a warning (only to people who can see the caller); calls take car colour and plate; addresses can carry a note; equipment QR labels print from the Equipment page; loans are just Out or Returned, with a Collateral collected check and a Collateral notes box (how and what was collected); My stats, Reports and My history are one Activity page; the test-data warning shows in the header tag, on New call and on My data (banner and footer removed); page intros are shorter. See "Review batch — 2026-11-29".
 
@@ -2404,3 +2406,31 @@ overcomplicated, then said yes to every item (2026-11-29). ON BRANCH
 
 ### Asset version
 `20261129-review` (sw.js cache name and every `?v=` in index.html).
+
+## No new-call banner — 2026-11-29
+
+Owner, 2026-11-29 evening: "Don't need the banner on top showing new
+calls/incidents." ON BRANCH `redesign/new-look`, NOT merged.
+
+- The banner under the header now shows **backup requests only**
+  (live, open calls that still need backup; dismiss ✕ unchanged).
+  New-call and "Now URGENT" alerts are still stored in `alerts[]`
+  (a real build would send them as notifications) but never show in
+  the banner. Super admin still sees no banner.
+- When nothing shows, the banner's contents are cleared too, so no
+  stale text sits in the hidden element.
+
+### Tests — 339/339
+- Changed: "home renders" (INC-1042 is covered, so it isn't a Home
+  row; look for INC-1042 or INC-1043), 15f (seeded new-call alerts
+  show no banner; dismiss and reload checks now use a backup request),
+  19-5 (the urgent call's alert is recorded but no banner shows),
+  section 29 (requests backup first so the banner ✕ checks have a
+  banner), 30f (first card sits higher without the banner: 323px,
+  range now 300–420), 31f (tapping the backup banner opens the call).
+- Section 6 waits for the page to settle after Put out (an old
+  intermittent "DispatchStore is not defined" there). The same
+  intermittent error can still appear early in a run; a rerun passes.
+
+### Asset version
+`20261130-nobanner` (sw.js cache name and every `?v=` in index.html).
