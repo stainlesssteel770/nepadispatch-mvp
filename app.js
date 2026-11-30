@@ -66,6 +66,8 @@ function toast(msg, ms, isErr) {
   var t = mountToast();
   clearToastState();
   t.classList.remove("choices"); t.innerHTML = "";
+  // Screen readers hear every toast (UX review A3); errors interrupt.
+  t.setAttribute("role", isErr ? "alert" : "status");
   t.textContent = msg; t.classList.toggle("error", !!isErr); t.hidden = false;
   toastTimer = setTimeout(function () { t.hidden = true; t.classList.remove("error"); }, ms || 3500);
 }
@@ -193,19 +195,32 @@ function parseETA(input) {
 
 // Required call fields, named exactly when missing so an error can
 // never blame a field the user already filled.
+// Highway calls (UX review W6/W7, owner's yes 2026-11-30): a call needs
+// a location, which can be a street address or a description ("I-81 N
+// near exit 170"), or coordinates, or a Maps link. Caller name is
+// optional; the callback number stays required.
+function hasLocation(data) {
+  return !!(data.address || coordsQuery(data.coordinates) || (data.mapsLink && isSafeMapsLink(data.mapsLink)));
+}
 function missingCallFields(data) {
   var missing = [];
   if (!data.nature) missing.push("Call nature");
-  if (!data.address) missing.push("Address");
-  if (!data.callerName) missing.push("Caller name");
+  if (!hasLocation(data)) missing.push("Address or location");
   return missing;
 }
+// What to show where a call's location goes.
+function locText(c) {
+  if (c.address) return c.address;
+  var q = coordsQuery(c.coordinates);
+  if (q) return "Coordinates " + q;
+  return c.mapsLink ? "Location in the Maps link" : "No location given";
+}
+function callerText(c) { return c.callerName || "Unknown caller"; }
 function callRequiredError(data) {
   var m = missingCallFields(data);
   if (!m.length) return null;
   if (m.length === 1) return m[0] + " is required.";
-  if (m.length === 2) return m[0] + " and " + m[1] + " are required.";
-  return m[0] + ", " + m[1] + " and " + m[2] + " are required.";
+  return m[0] + " and " + m[1] + " are required.";
 }
 
 function freshSeed() {
@@ -609,7 +624,8 @@ var Store = {
     switch (action) {
       case "create-call": case "put-out": case "close": case "reopen": case "unassign": case "assign":
       case "approve-hidden": case "backup": return r === "dispatcher" || r === "coordinator";
-      case "respond": return r === "member" || r === "coordinator";
+      // Dispatchers go out on calls too (owner, 2026-11-30).
+      case "respond": return r === "member" || r === "coordinator" || r === "dispatcher";
       case "manage-members": case "manage-natures": case "manage-fleet":
       case "manage-addresses": case "reports": case "org-dashboard":
         return r === "coordinator" || r === "super-admin";
@@ -661,7 +677,7 @@ var Store = {
       var existing = this.state.calls.find(function (c) { return c.idemKey === idemKey; });
       if (existing) return { ok: true, duplicate: true, call: existing };
     }
-    if (!data.nature || !data.address || !data.callerName) { var e1 = callRequiredError(data); return { ok: false, error: e1 }; }
+    var e1 = callRequiredError(data); if (e1) return { ok: false, error: e1 };
     var digits = (data.callerPhone || "").replace(/\D/g, "");
     if (digits.length < 7) return { ok: false, error: "Enter a valid callback number (at least 7 digits)." };
     if (!isSafeMapsLink(data.mapsLink)) return { ok: false, error: MAPS_LINK_ERROR };
@@ -679,11 +695,11 @@ var Store = {
     this.ev(call, call.status === "draft" ? "Saved as a draft" : "Call put out" + (call.urgent ? " as urgent" : (call.notify ? "" : " without an alert")));
     this.state.calls.unshift(call);
     if (idemKey) this.state.usedKeys.push(idemKey);
-    if (data.saveAddress && this.state.savedAddresses.indexOf(data.address) === -1) this.state.savedAddresses.push(data.address);
+    if (data.saveAddress && data.address && this.state.savedAddresses.indexOf(data.address) === -1) this.state.savedAddresses.push(data.address);
     this.log(call.incident + " created by " + this.me().name + (call.status === "draft" ? " (draft)" : ""));
     if (call.status === "open" && call.notify) {
       this.state.alerts.unshift({ id: uid("a"), callId: call.id, kind: "call", urgent: call.urgent,
-        text: (call.urgent ? "URGENT call " : "New call ") + call.incident + ": " + call.nature + " at " + call.address, at: nowISO() });
+        text: (call.urgent ? "URGENT call " : "New call ") + call.incident + ": " + call.nature + " at " + locText(call), at: nowISO() });
     }
     this.save();
     return { ok: true, call: call };
@@ -692,7 +708,7 @@ var Store = {
     var c = this.call(callId); if (!c || c.status !== "draft") return { ok: false, error: "That call is not a draft." };
     c.status = "open";
     if (c.notify) this.state.alerts.unshift({ id: uid("a"), callId: c.id, kind: "call", urgent: c.urgent,
-      text: "New call " + c.incident + ": " + c.nature + " at " + c.address, at: nowISO() });
+      text: "New call " + c.incident + ": " + c.nature + " at " + locText(c), at: nowISO() });
     this.ev(c, "Draft put out");
     this.log(c.incident + " put out by " + this.me().name); this.save();
     return { ok: true };
@@ -721,11 +737,11 @@ var Store = {
     c.callerName = data.callerName; c.callerPhone = data.callerPhone;
     c.notes = data.notes || ""; c.coordinates = data.coordinates || ""; c.mapsLink = data.mapsLink || "";
     c.urgent = !!data.urgent; c.notify = data.notify !== false;
-    if (data.saveAddress && this.state.savedAddresses.indexOf(data.address) === -1) this.state.savedAddresses.push(data.address);
+    if (data.saveAddress && data.address && this.state.savedAddresses.indexOf(data.address) === -1) this.state.savedAddresses.push(data.address);
     if (status === "open") {
       c.status = "open";
       if (c.notify) this.state.alerts.unshift({ id: uid("a"), callId: c.id, kind: "call", urgent: c.urgent,
-        text: "New call " + c.incident + ": " + c.nature + " at " + c.address, at: nowISO() });
+        text: "New call " + c.incident + ": " + c.nature + " at " + locText(c), at: nowISO() });
       this.ev(c, "Draft edited and put out");
       this.log(c.incident + " edited and put out by " + this.me().name);
     } else {
@@ -757,9 +773,9 @@ var Store = {
     if (!changed.length) return { ok: true, call: c, unchanged: true };
     if (nowUrgent && !wasUrgent && c.status === "open") {
       this.state.alerts.unshift({ id: uid("a"), callId: c.id, kind: "call", urgent: true,
-        text: "Now URGENT: " + c.incident + ": " + c.nature + " at " + c.address, at: nowISO() });
+        text: "Now URGENT: " + c.incident + ": " + c.nature + " at " + locText(c), at: nowISO() });
     }
-    if (data.saveAddress && this.state.savedAddresses.indexOf(c.address) === -1) this.state.savedAddresses.push(c.address);
+    if (data.saveAddress && c.address && this.state.savedAddresses.indexOf(c.address) === -1) this.state.savedAddresses.push(c.address);
     var list = changed.join(", ");
     this.ev(c, "Edited: " + list);
     this.log(c.incident + " edited by " + this.me().name + " (" + list + ")"); this.save();
@@ -831,7 +847,7 @@ var Store = {
     // Drop any stale backup alert for this call before adding the new one.
     this.state.alerts = this.state.alerts.filter(function (a) { return !(a.kind === "backup" && a.callId === c.id); });
     this.state.alerts.unshift({ id: uid("a"), callId: c.id, kind: "backup", urgent: c.urgent,
-      text: "BACKUP NEEDED on " + c.incident + ": " + c.nature + " at " + c.address, at: nowISO() });
+      text: "BACKUP NEEDED on " + c.incident + ": " + c.nature + " at " + locText(c), at: nowISO() });
     this.ev(c, "Backup requested");
     this.log("Backup requested on " + c.incident + " by " + this.me().name); this.save();
     return { ok: true };
@@ -851,7 +867,7 @@ var Store = {
     if (c.status !== "open") return { ok: false, error: "Only an open call can be closed." };
     if (OUTCOMES.indexOf(outcome) === -1) return { ok: false, error: "Pick one of the seven close outcomes." };
     if (c.equipmentOut.length) {
-      var names = c.equipmentOut.map(function (id) { var it = Store.item(id); return it ? it.name : id; }).join(", ");
+      var names = c.equipmentOut.map(function (id) { var it = Store.item(id); return it ? equipLabel(it) : id; }).join(", ");
       return { ok: false, error: "Equipment must be returned before closing: " + names };
     }
     c.status = "closed"; c.outcome = outcome; c.closedAt = nowISO();
@@ -881,7 +897,7 @@ var Store = {
       c.backupNeeded = true;
       this.state.alerts = this.state.alerts.filter(function (a) { return !(a.kind === "backup" && a.callId === c.id); });
       this.state.alerts.unshift({ id: uid("a"), callId: c.id, kind: "backup", urgent: c.urgent,
-        text: "BACKUP NEEDED on " + c.incident + ": " + c.nature + " at " + c.address, at: nowISO() });
+        text: "BACKUP NEEDED on " + c.incident + ": " + c.nature + " at " + locText(c), at: nowISO() });
       this.ev(c, "Backup request restored");
       this.log("Backup request restored on " + c.incident + " on reopen by " + this.me().name);
     }
@@ -912,16 +928,35 @@ var Store = {
     r.expiresAt = durationMinutes ? new Date(Date.now() + durationMinutes * 60000).toISOString() : null;
     var c = this.call(r.callId);
     this.log("Hidden-data request for " + (c ? c.incident : r.callId) + " approved by " + this.me().name +
-      " (" + (durationMinutes ? durationMinutes + " min" : "forever") + ")"); this.save();
+      " (" + (durationMinutes ? durationMinutes + " min" : "forever") + ")");
+    // Tell the member who asked (UX review W14): a banner line only
+    // they see. It can be dismissed like any other banner line.
+    this.state.alerts.unshift({ id: uid("a"), callId: r.callId, kind: "request", userId: r.requesterId, urgent: false,
+      // Short enough for the one-line banner on a phone.
+      text: "Approved: " + (c ? c.incident : "your") + " caller" +
+        (r.expiresAt ? ", until " + new Date(r.expiresAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""),
+      at: nowISO() });
+    this.save();
     return { ok: true };
   },
   denyHidden: function (reqId) {
     var r = this.state.hiddenRequests.find(function (x) { return x.id === reqId; });
     if (!r || r.status !== "pending") return { ok: false, error: "That request is not pending." };
-    r.status = "denied"; this.save(); return { ok: true };
+    r.status = "denied";
+    var c = this.call(r.callId);
+    this.state.alerts.unshift({ id: uid("a"), callId: r.callId, kind: "request", userId: r.requesterId, urgent: false,
+      text: "Denied: " + (c ? c.incident : "your") + " caller request", at: nowISO() });
+    this.save(); return { ok: true };
   },
 
   /* ----- equipment & loans ----- */
+  // Return every item out on a call (used by Return and close).
+  returnAllEquipment: function (callId) {
+    var c = this.call(callId); if (!c) return { ok: false, error: "Call not found." };
+    var self = this;
+    c.equipmentOut.slice().forEach(function (id) { self.returnEquipment(id); });
+    return { ok: true };
+  },
   checkoutEquipment: function (itemId, callId) {
     var it = this.item(itemId); var c = this.call(callId);
     if (!it || !c) return { ok: false, error: "Item or call not found." };
@@ -1133,7 +1168,7 @@ var Store = {
     var out = [];
     var typed = (address || "").toLowerCase();
     s.calls.forEach(function (c) {
-      if (c.status === "draft") return;
+      if (c.status === "draft" || !c.address) return;
       if (s.excludedAddresses.indexOf(c.address) !== -1) return;
       var byPhone = phone && c.callerPhone && c.callerPhone.replace(/\D/g, "") === phone.replace(/\D/g, "");
       var byAddr = typed && c.address.toLowerCase().indexOf(typed) === 0 && c.address.toLowerCase() !== typed;
@@ -1151,6 +1186,7 @@ function userName(id) { var u = Store.user(id); return u ? esc(u.name) : "—"; 
 // Inline SVG icons (no network, no emoji). Used on call cards.
 function svg(paths) { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + "</svg>"; }
 var ICONS = {
+  chat: svg('<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'),
   pin: svg('<path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>'),
   info: svg('<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>'),
   phone: svg('<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>'),
@@ -1290,14 +1326,14 @@ function callCard(c) {
   // the whole card as one giant button. The chevron is the real,
   // labelled open button.
   return '<article class="card call-card' + stateClass + (c.backupNeeded ? " backup" : "") + '" data-action="open-call" data-id="' + c.id + '" tabindex="0" aria-label="' + esc(c.incident) + ' — ' + esc(c.nature) + '">' + strip +
-    '<div class="card-head"><div class="card-addr"><span class="pin">' + ICONS.pin + "</span>" + esc(c.address) + (c.crossStreets ? '<span class="card-xst">' + esc(c.crossStreets) + "</span>" : "") + '</div>' +
+    '<div class="card-head"><div class="card-addr"><span class="pin">' + ICONS.pin + "</span>" + esc(locText(c)) + (c.crossStreets ? '<span class="card-xst">' + esc(c.crossStreets) + "</span>" : "") + '</div>' +
     '<div class="card-inc">' + esc(c.incident) + '<span class="time">' + esc(time) + "</span></div>" +
     '<button type="button" class="card-chev" data-action="open-call" data-id="' + c.id + '" aria-label="Open ' + esc(c.incident) + ' — ' + esc(c.nature) + '">' + ICONS.chev + "</button></div>" +
     (badges.length ? '<div class="badges">' + badges.join(" ") + "</div>" : "") +
     '<div class="card-row"><span class="ic">' + ICONS.info + '</span><span class="val"><strong>' + esc(c.nature) + "</strong>" +
     (c.vehicle ? ' · <span class="veh">' + esc([c.vehicleColor, c.vehicle].filter(Boolean).join(" ")) + "</span>" : "") + "</span></div>" +
     (canSee
-      ? '<div class="card-row"><span class="ic">' + ICONS.phone + '</span><span class="val"><strong>' + esc(c.callerName) + '</strong> — <a href="tel:' + esc(c.callerPhone.replace(/[^0-9+]/g, "")) + '">' + esc(c.callerPhone) + "</a></span></div>"
+      ? '<div class="card-row"><span class="ic">' + ICONS.phone + '</span><span class="val"><strong>' + esc(callerText(c)) + '</strong> — <a href="tel:' + esc(c.callerPhone.replace(/[^0-9+]/g, "")) + '">' + esc(c.callerPhone) + "</a></span></div>"
       : '<div class="card-row"><span class="ic">' + ICONS.phone + '</span><span class="val dim">' + (c.status === "closed"
           ? "Caller hidden after close — an approved grant is needed to see it."
           : "Caller hidden — visible only while you are responding to this call, or with an approved grant.") + "</span></div>") +
@@ -1486,6 +1522,8 @@ function render() {
       // New-call alerts are still recorded; the banner is for backup
       // requests only.
       if (a.kind === "call") return false;
+      // A request answer is for the member who asked, no one else.
+      if (a.kind === "request") return a.userId === me.id;
       if (a.kind !== "backup") return true;
       var c = Store.call(a.callId);
       return c && c.status === "open" && c.backupNeeded;
@@ -1527,7 +1565,7 @@ function render() {
 function homeRow(c, meta, metaCls) {
   return '<button type="button" class="home-row" data-action="open-call" data-id="' + c.id + '">' +
     '<span class="home-row-text"><strong>' + esc(c.incident) + " — " + esc(c.nature) + "</strong>" +
-    '<span class="muted">' + esc(c.address) + "</span></span>" +
+    '<span class="muted">' + esc(locText(c)) + "</span></span>" +
     (meta ? '<span class="home-row-meta' + (metaCls ? " " + metaCls : "") + '">' + esc(meta) + "</span>" : "") +
     '<span class="home-row-chev" aria-hidden="true">›</span></button>';
 }
@@ -1703,7 +1741,8 @@ function viewNewCall() {
   h += '<form id="new-call-form" class="form-panels" novalidate>' +
     '<section class="panel"><h2 class="panel-title">The call</h2>' +
     '<label for="nc-nature">Call nature' + reqMark + '</label><select id="nc-nature" name="nature" aria-required="true">' + opts + "</select>" +
-    '<label for="nc-address">Address' + reqMark + '</label><input type="text" id="nc-address" name="address" list="addr-list" placeholder="Start typing an address…" autocomplete="off" aria-required="true" value="' + esc(d.address || "") + '">' +
+    '<label for="nc-address">Address or location' + reqMark + '</label><input type="text" id="nc-address" name="address" list="addr-list" placeholder="Street address, or e.g. I-81 N near exit 170" autocomplete="off" aria-required="true" aria-describedby="nc-address-hint" value="' + esc(d.address || "") + '">' +
+    '<p id="nc-address-hint" class="field-hint">No street address? Describe the spot, or add coordinates or a Maps link under Location extras.</p>' +
     '<datalist id="addr-list">' + s.savedAddresses.map(function (a) { return '<option value="' + esc(a) + '">'; }).join("") + "</datalist>" +
     '<div id="nc-suggest"></div><div id="nc-addr-note">' + addrNoteHint(d.address) + "</div>" +
     '<label for="nc-cross">Cross streets <span class="req-hint">(optional)</span></label><input type="text" id="nc-cross" name="crossStreets" placeholder="e.g. near Main St &amp; 2nd Ave" autocomplete="off" value="' + esc(d.crossStreets || "") + '">' +
@@ -1715,7 +1754,7 @@ function viewNewCall() {
     '<label for="nc-notes">Notes</label><textarea id="nc-notes" name="notes" placeholder="What the caller told you">' + esc(d.notes || "") + "</textarea>" +
     "</section>" +
     '<section class="panel"><h2 class="panel-title">Caller</h2>' +
-    '<label for="nc-name">Caller name' + reqMark + '</label><input type="text" id="nc-name" name="callerName" autocomplete="off" aria-required="true" value="' + esc(d.callerName || "") + '">' +
+    '<label for="nc-name">Caller name <span class="req-hint">(optional)</span></label><input type="text" id="nc-name" name="callerName" autocomplete="off" value="' + esc(d.callerName || "") + '">' +
     '<label for="nc-phone">Callback number <span class="req">*</span> <span class="req-hint">(required)</span></label><input type="tel" id="nc-phone" name="callerPhone" placeholder="555-0100" autocomplete="off" aria-required="true" value="' + esc(d.callerPhone || "") + '">' +
     '<div id="nc-caller-hint">' + callerHint(d.callerPhone, editingOut ? editingOut.id : (editing ? editing.id : null)) + "</div>" +
     '<details class="more"' + (d.coordinates || d.mapsLink ? " open" : "") + "><summary>Location extras (optional)</summary>" +
@@ -1755,10 +1794,10 @@ function callerHint(phone, exceptId) {
 function newCallSummary(data) {
   var h = "<h2>Review before confirming</h2><div class=\"panel\"><dl class=\"kv\">" +
     "<dt>Nature</dt><dd>" + esc(data.nature) + "</dd>" +
-    "<dt>Address</dt><dd>" + esc(data.address) + "</dd>" +
+    "<dt>Location</dt><dd>" + esc(locText(data)) + "</dd>" +
     (data.crossStreets ? "<dt>Cross streets</dt><dd>" + esc(data.crossStreets) + "</dd>" : "") +
     "<dt>Vehicle</dt><dd>" + esc(vehicleText(data) || "—") + "</dd>" +
-    "<dt>Caller</dt><dd>" + esc(data.callerName) + " — " + esc(data.callerPhone) + "</dd>" +
+    "<dt>Caller</dt><dd>" + esc(callerText(data)) + " — " + esc(data.callerPhone) + "</dd>" +
     "<dt>Notes</dt><dd>" + esc(data.notes || "—") + "</dd>" +
     "<dt>Coordinates</dt><dd>" + esc(data.coordinates || "—") + "</dd>" +
     "<dt>Maps link</dt><dd>" + esc(data.mapsLink || "—") + "</dd>" +
@@ -1996,14 +2035,17 @@ function callDetailHTML(c) {
   // privacy rule as the caller's name and number).
   var flag = canSee ? Store.callerFlag(c.callerPhone) : null;
   if (flag) h += '<div class="flag-warn" role="note"><strong>Flagged caller.</strong> ' + esc(flag.note) + "</div>";
-  var addrNote = Store.addressNote(c.address);
-  h += '<div class="detail-addr"><span class="ic">' + ICONS.pin + "</span><span>" + esc(c.address) +
+  // Address notes can hold gate codes, so they follow the caller
+  // privacy rule (UX review R5, 2026-11-30).
+  var addrNote = canSee && c.address ? Store.addressNote(c.address) : "";
+  h += '<div class="detail-addr"><span class="ic">' + ICONS.pin + "</span><span>" + esc(locText(c)) +
     (c.crossStreets ? '<span class="detail-xst">' + esc(c.crossStreets) + "</span>" : "") +
     (addrNote ? '<span class="addr-note">' + esc(addrNote) + "</span>" : "") + "</span></div>";
   // One big Navigate button opens the address in Maps (Railway's call
   // screen leads with it); Call caller sits under it when allowed.
   h += '<a class="btn btn-block detail-nav" href="' + esc(mapsUrl) + '" target="_blank" rel="noopener">' + ICONS.route + "<span>Navigate</span></a>";
-  if (canSee) h += '<div class="detail-quick"><a class="btn secondary" href="tel:' + tel + '">' + ICONS.phone + "<span>Call caller</span></a></div>";
+  if (canSee) h += '<div class="detail-quick"><a class="btn secondary" href="tel:' + tel + '">' + ICONS.phone + "<span>Call caller</span></a>" +
+    '<a class="btn secondary" href="sms:' + tel + '">' + ICONS.chat + "<span>Text caller</span></a></div>";
 
   h += '<dl class="kv detail-kv"><dt>Status</dt><dd>' + esc(statusText(c)) + "</dd>" +
     (c.crossStreets ? "<dt>Cross streets</dt><dd>" + esc(c.crossStreets) + "</dd>" : "") +
@@ -2012,7 +2054,7 @@ function callDetailHTML(c) {
   if (c.coordinates) h += "<dt>Coordinates</dt><dd>" + esc(c.coordinates) + "</dd>";
   if (c.mapsLink && isSafeMapsLink(c.mapsLink)) h += '<dt>Maps link</dt><dd><a href="' + esc(c.mapsLink) + '" target="_blank" rel="noopener">' + esc(c.mapsLink) + "</a></dd>";
   if (canSee) {
-    h += "<dt>Caller</dt><dd>" + esc(c.callerName) + " — <a href=\"tel:" + tel + "\">" + esc(c.callerPhone) + "</a>" + repeatCallerHTML(c) + "</dd>";
+    h += "<dt>Caller</dt><dd>" + esc(callerText(c)) + " — <a href=\"tel:" + tel + "\">" + esc(c.callerPhone) + "</a>" + repeatCallerHTML(c) + "</dd>";
   } else if (c.status === "closed") {
     // Responders CAN still see the caller on a closed call (owner
     // reversal 2026-11-17); only non-responders need a grant.
@@ -2040,10 +2082,7 @@ function callDetailHTML(c) {
     equipOutHTML = c.equipmentOut.map(function (id) {
       var it = Store.item(id);
       var name = it ? esc(equipLabel(it)) : esc(id);
-      var btn = (c.status === "open" && Store.can("close"))
-        ? '<button class="btn small equip-return" data-action="return-equipment" data-item="' + id + '" data-id="' + c.id + '">Mark returned</button>'
-        : "";
-      return '<span class="equip-out-row"><span>' + name + "</span>" + btn + "</span>";
+      return '<span class="equip-out-row"><span>' + name + "</span></span>";
     }).join("");
   }
   h += "<dt>Equipment out</dt><dd>" + equipOutHTML + "</dd></dl>";
@@ -2054,18 +2093,17 @@ function callDetailHTML(c) {
       ? '<button class="btn secondary" data-action="flag-caller" data-id="' + c.id + '">Edit caller flag</button><button class="btn secondary" data-action="unflag-caller" data-id="' + c.id + '">Remove flag</button>'
       : '<button class="btn secondary" data-action="flag-caller" data-id="' + c.id + '">Flag this caller</button>') : "";
     h += '<div class="btn-row detail-edit"><button class="btn secondary" data-action="edit-call" data-id="' + c.id + '">' + ICONS.edit + "<span>Edit call</span></button>" +
-      '<button class="btn secondary" data-action="address-note" data-id="' + c.id + '">' + (addrNote ? "Edit address note" : "Add address note") + "</button>" + callerBtns + "</div>";
+      (c.address ? '<button class="btn secondary" data-action="address-note" data-id="' + c.id + '">' + (addrNote ? "Edit address note" : "Add address note") + "</button>" : "") + callerBtns + "</div>";
   }
 
   if (c.status === "open") {
-    if ((me.role === "member" || me.role === "coordinator") && !responding) {
+    if (Store.can("respond") && !responding) {
       h += '<section class="detail-sec"><h3>Respond</h3><form id="respond-form" data-call="' + c.id + '">' +
         '<label for="eta">ETA (required — e.g. 15 min or 1h 30m)</label><input type="text" id="eta" name="eta" placeholder="e.g. 15 min" autocomplete="off">' +
         '<div class="eta-chips" role="group" aria-label="Quick ETA">' + ["10 min", "15 min", "20 min", "30 min"].map(function (v) {
           return '<button type="button" class="chip" data-eta="' + v + '">' + v + "</button>";
         }).join("") + "</div>" +
-        '<button class="btn secondary" type="button" data-action="eta-location">Use my location to prefill ETA</button>' +
-        '<div id="eta-note" class="muted"></div>' +
+
         '<div id="dlg-error" class="dlg-error" role="alert" hidden></div>' +
         '<div><button class="btn btn-block" type="submit">Respond to this call</button></div></form></section>';
     }
@@ -2074,7 +2112,7 @@ function callDetailHTML(c) {
       h += '<section class="detail-sec"><h3>On scene</h3>' + (mine.onSceneAt
         ? '<p class="detail-note">You marked yourself on scene at ' + esc(whenText(mine.onSceneAt)) + '.</p><button class="btn secondary" data-action="off-scene" data-id="' + c.id + '" data-user="' + me.id + '">Not on scene yet</button>'
         : '<button class="btn btn-block go" data-action="on-scene" data-id="' + c.id + '" data-user="' + me.id + '">I’m on scene</button>') + "</section>";
-      h += '<p class="detail-note">You are responding to this call. Only a dispatcher can unassign you.</p>';
+      if (!Store.can("unassign")) h += '<p class="detail-note">You are responding to this call. Only a dispatcher can unassign you.</p>';
     }
     var people = "";
     if (Store.can("backup") || responding) {
@@ -2108,7 +2146,14 @@ function callDetailHTML(c) {
       // one button opens the picker (search, type a number, or scan
       // its QR code) instead of a button per item.
       var inStock = Store.state.equipment.filter(function (e) { return e.kind === "call-only" && e.status === "in-stock"; }).length;
-      h += '<section class="detail-sec"><h3>Equipment on this call</h3>' + (inStock
+      // Items out on this call, each with its own Mark returned (UX
+      // review W3, 2026-11-30: return lives with the equipment).
+      var outRows = c.equipmentOut.map(function (id) {
+        var it = Store.item(id);
+        return '<div class="equip-out-row eq-out-line"><span>' + (it ? esc(equipLabel(it)) : esc(id)) + "</span>" +
+          (Store.can("close") ? '<button class="btn small equip-return" data-action="return-equipment" data-item="' + id + '" data-id="' + c.id + '">Mark returned</button>' : "") + "</div>";
+      }).join("");
+      h += '<section class="detail-sec"><h3>Equipment on this call</h3>' + outRows + (inStock
         ? '<button class="btn secondary btn-block" data-action="equip-picker" data-id="' + c.id + '">' + ICONS.wrench + "<span>Add equipment</span></button>" +
           '<p class="muted">' + inStock + (inStock === 1 ? " item" : " items") + " in stock. Search, type an item number, or scan its QR code.</p>"
         : '<p class="muted">No call equipment in stock right now.</p>');
@@ -2126,12 +2171,13 @@ function callDetailHTML(c) {
       h += "</section>";
     }
     if (Store.can("close")) {
-      h += '<section class="detail-sec"><h3>Close this call</h3><form id="close-form" class="outcomes" data-call="' + c.id + '">' +
+      var stillOut = c.equipmentOut.map(function (id) { var it = Store.item(id); return it ? equipLabel(it) : id; });
+      h += '<section class="detail-sec"><h3>Close this call</h3><form id="close-form" class="outcomes" data-call="' + c.id + '"' + (stillOut.length ? ' data-equip-out="1"' : "") + ">" +
+        (stillOut.length ? '<p class="close-warn" role="note">Still out on this call: ' + esc(stillOut.join(", ")) + ". Closing returns " + (stillOut.length === 1 ? "it" : "them") + " to stock.</p>" : "") +
         OUTCOMES.map(function (o) { var L = OUTCOME_LABELS[o]; return '<label class="tile"><input type="radio" name="outcome" value="' + o + '"> <span><strong>' + L[0] + "</strong> — <span class=\"muted\">" + L[1] + "</span></span></label>"; }).join("") +
         '<div id="dlg-error" class="dlg-error" role="alert" hidden></div>' +
-        '<div><button class="btn danger btn-block" type="submit">Close call</button></div></form></section>';
+        '<div><button class="btn danger btn-block" type="submit">' + (stillOut.length ? "Return equipment and close" : "Close call") + "</button></div></form></section>";
     }
-    h += '<button class="btn secondary" data-action="interstate">Interstate (placeholder — sends nothing)</button>';
   }
   if (c.status === "draft" && Store.can("create-call")) {
     h += '<section class="detail-sec"><h3>Draft</h3><div class="btn-row">' +
@@ -2181,6 +2227,9 @@ function viewEquipment() {
   var eqBtns = (canManage ? '<button class="btn" data-action="equip-add">Add equipment item</button>' : "") +
     (canManage || Store.can("create-call") ? '<button class="btn secondary" data-action="tab" data-tab="labels">' + ICONS.qr + "<span>Print QR labels</span></button>" : "");
   if (eqBtns) h += '<div class="btn-row">' + eqBtns + "</div>";
+  // Heading order (UX review A8): item cards are h3, so they sit under
+  // an h2, the same as the Loans list below.
+  h += "<h2>Items</h2>";
   h += '<div class="search-box"><label for="equip-search" class="sr-only">Search equipment</label>' +
     '<input type="search" id="equip-search" placeholder="Search item number or name…" autocomplete="off" value="' + esc(App.equipPageQuery || "") + '"></div>';
   h += '<div id="equip-list">' + equipListHTML() + "</div>";
@@ -2282,7 +2331,7 @@ function viewActivity() {
     var closed = Store.state.calls.filter(function (c) { return c.status === "closed"; });
     h += '<h2>Calls report</h2><button class="btn" data-action="export-csv">Download CSV</button>' +
       '<div class="table-scroll"><table class="stack-narrow"><thead><tr><th>Incident</th><th>Date</th><th>Nature</th><th>Address</th><th>Outcome</th><th>Responders</th></tr></thead><tbody>' +
-      closed.map(function (c) { return "<tr><td data-label=\"Incident\">" + esc(c.incident) + "</td><td data-label=\"Date\">" + fmtDT(c.closedAt) + "</td><td data-label=\"Nature\">" + esc(c.nature) + "</td><td data-label=\"Address\">" + esc(c.address) + "</td><td data-label=\"Outcome\">" + esc(outcomeLabel(c.outcome)) + "</td><td data-label=\"Responders\">" + c.responders.map(function (r) { return userName(r.userId); }).join(", ") + "</td></tr>"; }).join("") + "</tbody></table></div>";
+      closed.map(function (c) { return "<tr><td data-label=\"Incident\">" + esc(c.incident) + "</td><td data-label=\"Date\">" + fmtDT(c.closedAt) + "</td><td data-label=\"Nature\">" + esc(c.nature) + "</td><td data-label=\"Address\">" + esc(locText(c)) + "</td><td data-label=\"Outcome\">" + esc(outcomeLabel(c.outcome)) + "</td><td data-label=\"Responders\">" + c.responders.map(function (r) { return userName(r.userId); }).join(", ") + "</td></tr>"; }).join("") + "</tbody></table></div>";
   }
   return h;
 }
@@ -2328,7 +2377,7 @@ function viewManage() {
   var h = "<h1>Manage</h1>";
   if (Store.can("manage-members")) {
     h += "<h2>Members</h2><button class=\"btn\" data-action=\"member-add\">Add member</button>" +
-      '<div class="table-scroll"><table><tr><th>Name</th><th>Role</th><th>Phone</th><th></th></tr>' +
+      '<div class="table-scroll"><table><tr><th>Name</th><th>Role</th><th>Phone</th><th><span class="sr-only">Actions</span></th></tr>' +
       s.users.map(function (u) { return "<tr><td>" + esc(u.name) + "</td><td>" + roleLabel(u.role) + (u.inventoryManager ? " + inventory" : "") + "</td><td>" + telLink(u.phone) + "</td><td><button class=\"btn small secondary\" data-action=\"member-edit\" data-id=\"" + u.id + "\">Edit</button></td></tr>"; }).join("") + "</table></div>";
   }
   if (Store.can("manage-natures")) {
@@ -2500,7 +2549,6 @@ document.addEventListener("click", function (e) {
     } break;
     case "add-member": c = Store.call(id); if (c && Store.can("assign")) openDialog(assignPickerHTML(c)); break;
     case "assign-member": r = Store.assign(id, el.dataset.user); if (r.ok) toast("Member assigned to the call."); else showError(r.error); render(); if (r.ok) { c = Store.call(id); if (c) openDialog(assignPickerHTML(c)); } break;
-    case "interstate": toast("Interstate button is a placeholder in this prototype — it sends nothing."); break;
     case "backup-request": r = Store.requestBackup(id); if (r.ok) toast("Backup requested — everyone alerted."); else showError(r.error); render(); if (r.ok && $("#dlg").open) { c = Store.call(id); if (c) openDialog(callDetailHTML(c)); } break;
     case "backup-clear": r = Store.clearBackup(id); if (r.ok) toast("Backup cleared."); else showError(r.error); render(); c = Store.call(id); if (c && r.ok && $("#dlg").open) openDialog(callDetailHTML(c)); break;
     case "on-scene": case "off-scene": {
@@ -2551,6 +2599,15 @@ document.addEventListener("click", function (e) {
       // through the same closeCall path (equipment-out still
       // blocks); the Undo toast still follows a successful close.
       c = Store.call(id);
+      if (c && Store.can("close") && c.equipmentOut.length) {
+        // Equipment still out: say so before the outcome pick (UX
+        // review W1, 2026-11-30), with one Return and close step.
+        var outL = c.equipmentOut.map(function (eid) { var it = Store.item(eid); return it ? equipLabel(it) : eid; });
+        openDialog("<h2>Equipment still out</h2><p>" + esc(outL.join(", ")) + (outL.length === 1 ? " is" : " are") + " still out on " + esc(c.incident) + ". Return " + (outL.length === 1 ? "it" : "them") + " to stock and close the call?</p>" +
+          '<div class="btn-row dlg-foot"><button class="btn" data-action="return-and-close" data-id="' + c.id + '">Return and close</button>' +
+          '<button class="btn secondary" data-action="close-dialog">Cancel</button></div>');
+        break;
+      }
       if (c && Store.can("close")) {
         toastChoices("Close " + c.incident + " as…", [
           { label: "Corrected", value: "Corrected" },
@@ -2560,6 +2617,17 @@ document.addEventListener("click", function (e) {
       }
       break;
     }
+    case "return-and-close":
+      c = Store.call(id); if (!c || !Store.can("close")) break;
+      // Nothing changes until an outcome is picked: dismissing the
+      // toast leaves the equipment out and the call open.
+      closeDialog();
+      toastChoices("Close " + c.incident + " as…", [
+        { label: "Corrected", value: "Corrected" },
+        { label: "Not corrected", value: "NotCorrected" },
+        { label: "Cancelled", value: "Cancelled" }
+      ], function (outcome) { Store.returnAllEquipment(id); closeFromToast(id, outcome); });
+      break;
     case "card-respond": respondFromCard(id); break;
     // After a request, the open dialog re-renders so the member sees
     // their pending state right away (the "Your request" row) — plus
@@ -2625,15 +2693,6 @@ document.addEventListener("click", function (e) {
         if (rr.ok) { toast(v.trim() ? "Address note saved." : "Address note removed."); render(); if (c) setTimeout(function () { openDialog(callDetailHTML(Store.call(c.id))); }, 0); } else dlgError(rr.error);
         return rr;
       });
-      break;
-    }
-    case "eta-location": {
-      var note = $("#eta-note"), etaInput = $("#eta");
-      if (!navigator.geolocation) { note.textContent = "Location is not available in this browser — type your ETA manually."; break; }
-      note.textContent = "Getting your location…";
-      navigator.geolocation.getCurrentPosition(function () {
-        etaInput.value = "10 min"; note.textContent = "Prefilled from your location (demo estimate: 10 min). Edit it if needed.";
-      }, function () { note.textContent = "Location denied or failed — type your ETA manually."; }, { timeout: 8000 });
       break;
     }
     case "confirm-call": {
@@ -2795,11 +2854,16 @@ document.addEventListener("submit", function (e) {
   }
   if (f.id === "respond-form") {
     r = Store.respond(f.dataset.call, fd.get("eta"));
-    if (r.ok) { toast("You are responding — you can now see the caller’s number and call them back."); closeDialog(); render(); }
+    // Dispatchers could already see the caller (G7, 2026-11-30).
+    if (r.ok) { toast(Store.can("create-call") ? "You are responding to this call." : "You are responding — you can now see the caller’s number and call them back."); closeDialog(); render(); }
     else dlgError(r.error, f);
     return;
   }
   if (f.id === "close-form") {
+    // Equipment still out is returned as part of closing (UX review
+    // W1, 2026-11-30), once an outcome is picked.
+    var cc0 = Store.call(f.dataset.call);
+    if (cc0 && cc0.equipmentOut.length && OUTCOMES.indexOf(fd.get("outcome")) !== -1) Store.returnAllEquipment(cc0.id);
     r = Store.closeCall(f.dataset.call, fd.get("outcome"));
     if (r.ok) { toast("Call closed."); closeDialog(); render(); }
     else dlgError(r.error, f);

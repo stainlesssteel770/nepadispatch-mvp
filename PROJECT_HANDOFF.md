@@ -46,7 +46,7 @@ Fix 8 — footer spacing (UI/UX test v2, Finding 9, sev 1; owner-approved 2026-1
 
 Polish pass 2 (review + redesign, 2026-11-25): full review, broken/rough flows fixed, and a cleaner mobile-first look on top of the existing layout. Card colour meanings, labels and every settled owner decision unchanged. MERGED to main 2026-11-25 (PR #1, commit 96f46ae) and live-verified; `?v=20261125-polish`, 292/292 smoke checks; also adds on-scene status and Calls search. See "Polish pass 2 — 2026-11-25" below.
 
-New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261130-secfix`, 345/345 smoke checks. See "New look — 2026-11-29", "Equipment picker + staff Home — 2026-11-29", "Review batch — 2026-11-29", "No new-call banner — 2026-11-29" and "UX review security fixes — 2026-11-30" below.
+New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261130-ux5`, 356/356 smoke checks. See "New look — 2026-11-29", "Equipment picker + staff Home — 2026-11-29", "Review batch — 2026-11-29", "No new-call banner — 2026-11-29" "UX review security fixes — 2026-11-30" and "Five UX review fixes — 2026-11-30" below.
 
 ## Architecture
 
@@ -146,7 +146,7 @@ to the coordinator.
 | Manage org / members / natures / fleet / addresses / reports | Y | Y (own org) | N | N | N |
 | Create / put out / close / reopen / unassign calls | N | Y | Y | N | N |
 | Approve hidden-data requests | N | Y* | Y | N | N |
-| Respond to calls (with ETA) | N | Y | N | Y | (as member) |
+| Respond to calls (with ETA) | N | Y | Y (since 2026-11-30) | Y | (as member) |
 | See caller name + phone | N | Y | Y | While responding (open or closed) or with an unexpired grant; on a closed call, non-responders still need a grant | (as member) |
 | Request callback number / hidden data | N | — | — | Y (approval needed) | (as member) |
 | Request / clear backup | N | Y | Y | Y if on the call | (as member) |
@@ -213,6 +213,7 @@ localStorage, with “Reset to fake seed data”, “Clear all my data”
 **Added 2026-11-25 (owner said yes to two new features):** On-scene status — a responder taps "I’m on scene" on the call sheet (undo: "Not on scene yet"); a dispatcher/coordinator can mark or undo any responder. The pill then reads "PA-05 · On scene" (card colours unchanged), the sheet shows "On scene since …", and each change is logged. ETA itself is still not editable. Calls search — one box on the Calls tab matching incident, address, town, nature, vehicle, notes, status/outcome, responder names and unit codes; caller name/number are searchable only for users who can see them, so search never reveals a hidden caller (UI-only, like every rule here).
 
 **Changed 2026-11-29 (owner: "Don't need the banner on top showing new calls/incidents"):** the banner under the header no longer shows new or newly urgent calls; it shows only backup requests (with their dismiss ✕). New-call alerts are still recorded in the data. Supersedes the earlier banner behaviour for new calls. See "No new-call banner — 2026-11-29".
+**Changed 2026-11-30 (owner approved five fixes from the UX review: "Approved your 5 list here"):** (1) address notes show only to people who can see the caller; (2) a call with equipment still out can now be closed in one step: Close names the item and offers "Return and close", and the close form says what is out and its button reads "Return equipment and close" — closing returns the item to stock. This supersedes "Equipment must be returned before a call can close" as a separate step; equipment is still never left out on a closed call; (3) the caller name is optional, and a call needs an address OR a location (a description such as "I-81 N near exit 170", coordinates, or a Maps link) instead of a street address — supersedes the earlier required Caller name and Address; the callback number stays required; (4) dispatchers can respond to calls and mark themselves on scene, like members; (5) the Interstate placeholder button and the fake "use my location" ETA are removed (the Interstate close outcome stays), a Text caller button sits beside Call caller, a member hears in the banner when their caller request is approved or denied, and contrast and screen-reader fixes. See "Five UX review fixes — 2026-11-30".
 
 **Added 2026-11-29, review batch (owner's yes to each item):** dispatchers can edit a call, open or closed (making an open call urgent alerts everyone again); every call has a timeline; repeat callers show their earlier calls; flagged callers show a warning (only to people who can see the caller); calls take car colour and plate; addresses can carry a note; equipment QR labels print from the Equipment page; loans are just Out or Returned, with a Collateral collected check and a Collateral notes box (how and what was collected); My stats, Reports and My history are one Activity page; the test-data warning shows in the header tag, on New call and on My data (banner and footer removed); page intros are shorter. See "Review batch — 2026-11-29".
 
@@ -2468,3 +2469,59 @@ responded to; dispatcher export keeps everything.
 
 ### Asset version
 `20261130-secfix`.
+
+## Five UX review fixes — 2026-11-30
+
+The owner approved the five fixes proposed after the UX review ("Approved
+your 5 list here, anything else?"). ON BRANCH `redesign/new-look`, NOT merged.
+
+- **Address notes (review R5):** the note for an address shows on the
+  call sheet only to people who can see the caller (dispatcher,
+  coordinator, a member while responding or with a grant). The address
+  note button stays staff-only.
+- **Closing with equipment out (W1–W3):** tapping Close on a card with
+  equipment out opens "Equipment still out", naming each item by number
+  and name, with "Return and close" and Cancel. Return and close asks
+  the outcome (Corrected / Not corrected / Cancelled) and only then
+  returns the items and closes; dismissing the outcome toast changes
+  nothing. On the call sheet, each item out has its own Mark returned
+  button, the close form says "Still out on this call: … Closing returns
+  it to stock." and its button reads "Return equipment and close". Undo
+  after closing reopens the call; returned items stay in stock.
+- **Highway calls (W6/W7):** Caller name is optional (cards and the sheet
+  say "Unknown caller"). The address field is now "Address or location"
+  and takes a description; coordinates or a Maps link alone also count.
+  A call with no address shows "Coordinates lat,lng" (or "Location in
+  the Maps link") wherever the address would show, including alert text.
+  Address suggestions and saved addresses skip calls with no address.
+  The callback number stays required.
+- **Dispatchers respond (G7):** the dispatcher gets the Respond form on
+  the call sheet and "I'm on scene" once responding. The inline respond
+  on the list card stays members-only. "Only a dispatcher can unassign
+  you" shows only to people who can't unassign.
+- **Cleanup:** removed the Interstate placeholder button and the fake
+  "use my location" ETA (and their handlers); added Text caller (an
+  `sms:` link) beside Call caller; a member who asked for the caller sees
+  a banner line only they see — "Approved: INC-1042 caller, until 6:48
+  AM" or "Denied: INC-1043 caller request" — dismissable like any banner
+  line (alert kind `request` with `userId`).
+- **Accessibility (A1–A5, A8, A9):** text field edges at 3.4:1 (light
+  #858b96, dark #6b7280, token `--field-line`); placeholders in the
+  muted text colour; error text #b3261e in light mode; a solid 2px blue
+  focus ring instead of the faint halo; the toast is a live region
+  (`role="status"`, `role="alert"` for errors); the Equipment page has
+  an "Items" heading so headings don't skip a level; the Manage table's
+  last column is named "Actions" for screen readers.
+
+### Tests — 356/356
+Older checks moved to the new behaviour (close with equipment out,
+Caller name optional, the Interstate button gone; the call-sheet error
+helper reads whichever form's error box is showing). New section 38
+(9 checks): address note privacy; dispatcher responds and goes on
+scene; placeholders gone and Text caller; location rules for highway
+calls; a highway call reaches review; approval and denial notices only
+for the member who asked; toast live region and 3:1 field edge; table
+headers named and Equipment heading order.
+
+### Asset version
+`20261130-ux5`.
