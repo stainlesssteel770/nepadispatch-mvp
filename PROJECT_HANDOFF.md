@@ -46,7 +46,7 @@ Fix 8 — footer spacing (UI/UX test v2, Finding 9, sev 1; owner-approved 2026-1
 
 Polish pass 2 (review + redesign, 2026-11-25): full review, broken/rough flows fixed, and a cleaner mobile-first look on top of the existing layout. Card colour meanings, labels and every settled owner decision unchanged. MERGED to main 2026-11-25 (PR #1, commit 96f46ae) and live-verified; `?v=20261125-polish`, 292/292 smoke checks; also adds on-scene status and Calls search. See "Polish pass 2 — 2026-11-25" below.
 
-New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261130-ideas4`, 365/365 smoke checks. See "New look — 2026-11-29", "Equipment picker + staff Home — 2026-11-29", "Review batch — 2026-11-29", "No new-call banner — 2026-11-29" "UX review security fixes — 2026-11-30" "Five UX review fixes — 2026-11-30" and "Four ideas — 2026-11-30" below.
+New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261130-batch21`, 384/384 smoke checks. See "New look — 2026-11-29", "Equipment picker + staff Home — 2026-11-29", "Review batch — 2026-11-29", "No new-call banner — 2026-11-29" "UX review security fixes — 2026-11-30" "Five UX review fixes — 2026-11-30", "Four ideas — 2026-11-30" and "Owner's per-item batch — 2026-11-30" below.
 
 ## Architecture
 
@@ -133,7 +133,8 @@ steps. One active checkout per item, checked in the Store.
 
 Hidden data: member requests name+phone (callback-number-only while a
 call is open) → any dispatcher approves with a duration (15 min /
-30 min / 1 hr / forever) → grant is active until expiry → access ends.
+30 min / 1 hr / 1 day / 1 week; "forever" removed 2026-11-30) → grant
+is active until expiry → access ends.
 After a call closes, a member who RESPONDED to it keeps seeing the
 caller (owner reversal 2026-11-17, see Decision log); anyone else
 needs an unexpired grant. Requests and grants are logged and visible
@@ -214,6 +215,7 @@ localStorage, with “Reset to fake seed data”, “Clear all my data”
 
 **Changed 2026-11-29 (owner: "Don't need the banner on top showing new calls/incidents"):** the banner under the header no longer shows new or newly urgent calls; it shows only backup requests (with their dismiss ✕). New-call alerts are still recorded in the data. Supersedes the earlier banner behaviour for new calls. See "No new-call banner — 2026-11-29".
 **Changed 2026-11-30 (owner approved five fixes from the UX review: "Approved your 5 list here"):** (1) address notes show only to people who can see the caller; (2) a call with equipment still out can now be closed in one step: Close names the item and offers "Return and close", and the close form says what is out and its button reads "Return equipment and close" — closing returns the item to stock. This supersedes "Equipment must be returned before a call can close" as a separate step; equipment is still never left out on a closed call; (3) the caller name is optional, and a call needs an address OR a location (a description such as "I-81 N near exit 170", coordinates, or a Maps link) instead of a street address — supersedes the earlier required Caller name and Address; the callback number stays required; (4) dispatchers can respond to calls and mark themselves on scene, like members; (5) the Interstate placeholder button and the fake "use my location" ETA are removed (the Interstate close outcome stays), a Text caller button sits beside Call caller, a member hears in the banner when their caller request is approved or denied, and contrast and screen-reader fixes. See "Five UX review fixes — 2026-11-30".
+**Changed 2026-11-30 (owner's per-item answers to the full review list, "Ready to build … Second list … 4. Ok 5. Ok"):** grants no longer offer "forever": lengths are 15 min, 30 min, 1 hr, 1 day or 1 week, and an old forever grant now runs out a week after it was approved (supersedes "15 min / 30 min / 1 hr / forever" above). New calls drop the "Don't notify" alert choice: Normal or Urgent, with Save as draft for a call that isn't ready. Unchanged on the owner's word ("Leave as dispatch only can change"): only a dispatcher can unassign, and nobody edits ETAs. Caller details stay on closed calls for responders (second list 7: "No"). Declined for now: a warning when responding to a second call (7: "No warning"), quick chips on the card's ETA box ("No chips"), and items 15 and 17–20 ("not important for the test"). Still waiting on the owner: empty states (16), one outcome list (second list 2), an outcome sheet with Cancel and a longer Undo (3), and moving Exclude this address to Manage (6). See "Owner's per-item batch — 2026-11-30".
 **Added 2026-11-30 (owner: "Add 1-4 skip number 5"):** (1) a dispatcher or coordinator can send a call's alert again when nobody has responded; (2) New call warns when the address already has an open call (not blocking); (3) a "No callback number" switch lets a call go out with no phone — this supersedes "callback number always required" only when the switch is ticked; (4) loans can carry an optional due date, and an Out loan past it shows Overdue. Idea 5, a first-run intro for new members, was declined: don't build it unless the owner asks. See "Four ideas — 2026-11-30".
 
 **Added 2026-11-29, review batch (owner's yes to each item):** dispatchers can edit a call, open or closed (making an open call urgent alerts everyone again); every call has a timeline; repeat callers show their earlier calls; flagged callers show a warning (only to people who can see the caller); calls take car colour and plate; addresses can carry a note; equipment QR labels print from the Equipment page; loans are just Out or Returned, with a Collateral collected check and a Collateral notes box (how and what was collected); My stats, Reports and My history are one Activity page; the test-data warning shows in the header tag, on New call and on My data (banner and footer removed); page intros are shorter. See "Review batch — 2026-11-29".
@@ -2567,3 +2569,71 @@ section 15 now expect the Set due date button.
 
 ### Asset version
 `20261130-ideas4`.
+
+## Owner's per-item batch — 2026-11-30
+
+Built from the owner's item-by-item answers to the full list of what
+was left in the UX review ("Ready to build 1. Yes 2. Yes …"). ON BRANCH
+`redesign/new-look`, NOT merged.
+
+- **On scene first (W10):** for a member responding to a call, the On
+  scene block ("I'm on scene", or "Not on scene yet") sits right under
+  Navigate, above the details. The note under it reads "Only a
+  dispatcher can take you off this call."
+- **Each thing once (C7):** the details list no longer repeats Status
+  (it's the first badge) or Cross streets (they're under the address).
+- **Short labels and More (H13/C8):** call-sheet buttons are 1 to 3
+  words (Respond, Need backup, Got backup, Add member, Reopen call,
+  Lend to the caller, Clear all data). Address note, Flag caller / Edit
+  flag / Remove flag and Unassign sit under a closed "More"; Edit call
+  stays in view.
+- **One ask button (W13/C6):** members and coordinators who can't see
+  the caller get one "Ask for caller details" button under the hidden
+  caller line, on open and closed calls. It asks for name and number;
+  the two older request buttons are gone.
+- **Got backup (H3):** the card bar's "Backup ✓" now reads "Got backup".
+- **Minutes away:** the card's ETA box label. No quick chips on the card
+  (owner: "No chips"); the call sheet keeps its chips.
+- **Phone check on leaving the field (W8):** a callback number under 7
+  digits shows "That number looks too short" under the field as soon as
+  you leave it; it clears once fixed. Review still checks it too.
+- **Short alert choice (W9):** Normal — alerts everyone; Urgent —
+  louder, even at night. "Don't notify" is gone (decision log).
+- **Open / Closed switch:** the Calls list shows Open (and drafts for
+  staff) by default; one switch flips it to Closed. A search says how
+  many more match on the other side.
+- **QR scanning on iPhone (W12):** where the browser has no built-in
+  QR reader, the picker loads jsQR 1.4.0 (Apache-2.0) from `vendor/`,
+  same site, no other network call, only when someone scans. It is in
+  the offline cache. A check decodes the app's own printed labels with it.
+- **Loans after a reopen (E5):** checked: loans stay tied to the call,
+  not its status, so a close and a reopen keep them. The sheet now has
+  an "On loan" row (item, due date, Overdue; borrower only for people
+  who can see the caller).
+- **Who saw the caller (R7):** opening a call with the caller showing
+  is logged (one line per person per call every 10 minutes, latest 500
+  kept). Dispatchers and coordinators see "Who saw the caller (n)" at
+  the foot of the sheet. Members' exports carry none of it. In this
+  prototype the log lives on the device like everything else.
+- **Flag kinds and history (R6):** a flag needs a kind (Safety concern,
+  Abusive or threatening, Prank or false calls, Other) and a note. The
+  warning reads "Flagged caller: <kind>." Every flag, edit and removal is
+  kept, and the flag dialog lists them with who and when. Old flags
+  became Other; the seed flag is Prank or false calls. A retention rule
+  is still open for live.
+- **Text caller with the ETA:** Text caller opens the phone's messages
+  app with "On the way, about 15 min." filled in from the first
+  responder with an ETA. The member still taps Send there.
+- **No forever grants (C9):** see the decision log.
+
+### Tests — 384/384
+Section 40 (19 checks) covers each item above. Older checks changed
+with the screens: the request buttons are now `request-caller`, the
+flag form has a kind, Calls checks flip the Open / Closed switch to
+find a closed call (the test harness does it before a card lookup),
+32b counts the Open side only, 33e looks for cross streets under the
+address, and 34g expects Scan wherever there is a camera.
+
+### Asset version
+`20261130-batch21`.
+

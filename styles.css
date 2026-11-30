@@ -1204,3 +1204,21 @@ input[type=date] { width: 100%; min-height: 48px; padding: 10px 14px; font: inhe
 h2 .badge { vertical-align: middle; margin-left: 6px; text-transform: none; letter-spacing: 0; }
 .linklike { background: none; border: 0; padding: 0; min-height: 0; font: inherit; color: var(--blue); text-decoration: underline; cursor: pointer; }
 input:disabled, select:disabled, textarea:disabled { opacity: .5; cursor: not-allowed; }
+/* ----- Batch of 2026-11-30 (owner's per-item answers) ----- */
+/* Callback number checked on leaving the field (W8). */
+.field-err { color: var(--err-ink); font-size: .86rem; font-weight: 600; margin: 4px 2px 0; }
+input[aria-invalid=true] { border-color: var(--err-ink); }
+/* One short hint under a lone button (ask for caller details, reopen). */
+.ask-hint { margin: 4px 2px 10px; font-size: .86rem; }
+/* The responder's On scene block right under Navigate (W10). */
+.onscene-top { margin-top: 10px; }
+.onscene-top h3 { margin-top: 0; }
+/* Dispatcher tools under More on the call sheet (H13/C8). */
+.detail-more .btn-row { padding-top: 4px; }
+.caller-views .timeline { margin-top: 4px; }
+/* Calls list: one Open / Closed switch (owner, 2026-11-30). */
+.calls-switch { display: inline-flex; padding: 3px; margin: 4px 0 6px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--surface); cursor: pointer; font: inherit; min-height: 44px; }
+.calls-switch .cs-opt { display: inline-flex; align-items: center; padding: 6px 18px; border-radius: 999px; font-weight: 700; font-size: .92rem; color: var(--mute); }
+.calls-switch .cs-opt.on { background: var(--blue); color: #fff; }
+/* Flag history in the flag dialog (R6). */
+.flag-hist .tl-text { line-height: 1.35; }

@@ -10,8 +10,12 @@
 "use strict";
 
 var LS_KEY = "dispatch-mvp-state-v1";
+// Build token from this script's own ?v= (used for the QR reader file).
+var APP_VERSION = (function () { var cs = document.currentScript; var m = cs && /[?&]v=([^&]+)/.exec(cs.src); return m ? m[1] : "dev"; })();
 var OUTCOMES = ["Received", "OnTheWay", "NeedsCoordinator", "Interstate", "NotCorrected", "Corrected", "Cancelled"];
-var DURATIONS = [15, 30, 60, null]; // minutes; null = forever
+// Grant lengths in minutes. No "forever" (UX review C9, 2026-11-30).
+var DURATIONS = [15, 30, 60, 1440, 10080];
+var DURATION_LABELS = { 15: "15 minutes", 30: "30 minutes", 60: "1 hour", 1440: "1 day", 10080: "1 week" };
 
 function clone(o) { return JSON.parse(JSON.stringify(o)); }
 function uid(prefix) { return prefix + "-" + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36); }
@@ -501,6 +505,17 @@ function migrateState(state) {
   var changed = backfillSeedUnits(state);
   if (backfillEquipTags(state)) changed = true;
   if (!Array.isArray(state.flaggedCallers)) { state.flaggedCallers = []; changed = true; }
+  state.flaggedCallers.forEach(function (f) { if (!f.category) { f.category = "other"; changed = true; } });
+  if (!Array.isArray(state.flagLog)) { state.flagLog = []; changed = true; }
+  if (!Array.isArray(state.callerViews)) { state.callerViews = []; changed = true; }
+  // No more "forever" grants (2026-11-30): an old one now runs out a
+  // week after it was approved, the longest choice left.
+  (state.hiddenRequests || []).forEach(function (r) {
+    if (r.status === "approved" && !r.expiresAt) {
+      var base = new Date(r.approvedAt || Date.now()); if (!isFinite(base)) base = new Date();
+      r.durationMinutes = 7 * 24 * 60; r.expiresAt = new Date(base.getTime() + 7 * 24 * 3600000).toISOString(); changed = true;
+    }
+  });
   if (!state.addressNotes || typeof state.addressNotes !== "object") { state.addressNotes = {}; changed = true; }
   var prev = Store.state; Store.state = state;
   (state.calls || []).forEach(function (c) {
@@ -563,7 +578,7 @@ var Store = {
     s.calls = []; s.equipment = []; s.fleet = []; s.loans = [];
     s.savedAddresses = []; s.excludedAddresses = [];
     s.hiddenRequests = []; s.alerts = []; s.activityLog = [];
-    s.flaggedCallers = []; s.addressNotes = {};
+    s.flaggedCallers = []; s.flagLog = []; s.callerViews = []; s.addressNotes = {};
     s.dismissedAlerts = [];
     s.usedKeys = []; s.nextIncident = 1001;
     s.callNatures = clone(window.DISPATCH_SEED.callNatures);
@@ -592,7 +607,9 @@ var Store = {
     (out.activityLog || []).forEach(function (l) { l.text = scrub(l.text); });
     (out.loans || []).forEach(function (l) { if (hiddenCalls[l.callId]) l.borrower = ""; });
     out.flaggedCallers = (out.flaggedCallers || []).filter(function (f) { return seen[f.phone]; });
+    out.flagLog = (out.flagLog || []).filter(function (f) { return seen[f.phone]; });
     if (me.role === "member") {
+      out.callerViews = [];
       out.addressNotes = {};
       out.calls = out.calls.filter(function (c) { return c.status !== "draft"; });
       out.hiddenRequests = (out.hiddenRequests || []).filter(function (r) { return r.requesterId === me.id; });
@@ -954,18 +971,20 @@ var Store = {
   approveHidden: function (reqId, durationMinutes) {
     var r = this.state.hiddenRequests.find(function (x) { return x.id === reqId; });
     if (!r || r.status !== "pending") return { ok: false, error: "That request is not pending." };
+    durationMinutes = parseInt(durationMinutes, 10);
+    if (DURATIONS.indexOf(durationMinutes) < 0) return { ok: false, error: "Pick how long the grant lasts." };
     r.status = "approved"; r.approvedBy = this.me().id; r.approvedAt = nowISO();
     r.durationMinutes = durationMinutes;
-    r.expiresAt = durationMinutes ? new Date(Date.now() + durationMinutes * 60000).toISOString() : null;
+    r.expiresAt = new Date(Date.now() + durationMinutes * 60000).toISOString();
     var c = this.call(r.callId);
     this.log("Hidden-data request for " + (c ? c.incident : r.callId) + " approved by " + this.me().name +
-      " (" + (durationMinutes ? durationMinutes + " min" : "forever") + ")");
+      " (" + DURATION_LABELS[durationMinutes] + ")");
     // Tell the member who asked (UX review W14): a banner line only
     // they see. It can be dismissed like any other banner line.
     this.state.alerts.unshift({ id: uid("a"), callId: r.callId, kind: "request", userId: r.requesterId, urgent: false,
       // Short enough for the one-line banner on a phone.
       text: "Approved: " + (c ? c.incident : "your") + " caller" +
-        (r.expiresAt ? ", until " + new Date(r.expiresAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""),
+        ", until " + new Date(r.expiresAt).toLocaleString([], durationMinutes >= 1440 ? { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" } : { hour: "numeric", minute: "2-digit" }),
       at: nowISO() });
     this.save();
     return { ok: true };
@@ -1078,22 +1097,50 @@ var Store = {
     var k = phoneKey(phone); if (k.length < 7) return null;
     return (this.state.flaggedCallers || []).find(function (f) { return f.phone === k; }) || null;
   },
-  flagCaller: function (phone, note) {
+  // A flag has a category and a note; every add, edit and removal is
+  // kept in flagLog so a later reader can see who changed it (UX
+  // review R6, 2026-11-30).
+  flagCaller: function (phone, note, category) {
     if (!this.can("create-call")) return { ok: false, error: "Only a dispatcher or coordinator can flag a caller." };
     var k = phoneKey(phone); if (k.length < 7) return { ok: false, error: "That call has no valid callback number." };
+    if (category === undefined) category = "other";
+    if (!FLAG_CATS[category]) return { ok: false, error: "Pick what kind of flag this is." };
     note = (note || "").trim(); if (!note) return { ok: false, error: "Write a short note on why this caller is flagged." };
     var f = this.callerFlag(phone);
-    if (f) { f.note = note; f.by = this.me().id; f.at = nowISO(); }
-    else this.state.flaggedCallers.push({ phone: k, note: note, by: this.me().id, at: nowISO() });
-    this.log("Caller flagged by " + this.me().name); this.save();
+    if (f && f.note === note && f.category === category) return { ok: true, unchanged: true };
+    var at = nowISO();
+    if (f) { f.note = note; f.category = category; f.by = this.me().id; f.at = at; }
+    else this.state.flaggedCallers.push({ phone: k, note: note, category: category, by: this.me().id, at: at });
+    this.state.flagLog.unshift({ phone: k, action: f ? "edited" : "flagged", category: category, note: note, by: this.me().id, at: at });
+    this.log("Caller " + (f ? "flag edited" : "flagged") + " by " + this.me().name); this.save();
     return { ok: true };
   },
   unflagCaller: function (phone) {
     if (!this.can("create-call")) return { ok: false, error: "Only a dispatcher or coordinator can remove a flag." };
     var k = phoneKey(phone);
-    this.state.flaggedCallers = (this.state.flaggedCallers || []).filter(function (f) { return f.phone !== k; });
+    var f = this.callerFlag(phone);
+    this.state.flaggedCallers = (this.state.flaggedCallers || []).filter(function (x) { return x.phone !== k; });
+    if (f) this.state.flagLog.unshift({ phone: k, action: "removed", category: f.category || "other", note: f.note, by: this.me().id, at: nowISO() });
     this.log("Caller flag removed by " + this.me().name); this.save();
     return { ok: true };
+  },
+  // Access log for caller details (UX review R7, 2026-11-30): one line
+  // per person per call, at most every 10 minutes, kept to the latest
+  // 500. Only dispatchers and coordinators can read it.
+  noteCallerView: function (callId, userId) {
+    var list = this.state.callerViews || (this.state.callerViews = []);
+    var last = list.find(function (v) { return v.callId === callId && v.userId === userId; });
+    if (last && Date.now() - new Date(last.at).getTime() < 10 * 60000) return;
+    list.unshift({ callId: callId, userId: userId, at: nowISO() });
+    if (list.length > 500) list.length = 500;
+    this.save();
+  },
+  callerViewsFor: function (callId) {
+    return (this.state.callerViews || []).filter(function (v) { return v.callId === callId; });
+  },
+  flagHistory: function (phone) {
+    var k = phoneKey(phone); if (k.length < 7) return [];
+    return (this.state.flagLog || []).filter(function (e) { return e.phone === k; });
   },
   addressNote: function (addr) { return ((this.state.addressNotes || {})[String(addr || "").trim()] || ""); },
   setAddressNote: function (addr, note) {
@@ -1330,7 +1377,7 @@ function callCard(c) {
   }
   if (isOpen && (Store.can("backup") || responding)) {
     bar += c.backupNeeded
-      ? '<button class="bar-seg" data-action="backup-clear" data-id="' + c.id + '" aria-label="Clear backup needed">' + ICONS.bell + "<span>Backup ✓</span></button>"
+      ? '<button class="bar-seg" data-action="backup-clear" data-id="' + c.id + '" aria-label="Got backup: clear backup needed">' + ICONS.bell + "<span>Got backup</span></button>"
       : '<button class="bar-seg" data-action="backup-request" data-id="' + c.id + '" aria-label="Request backup">' + ICONS.bell + "<span>Backup</span></button>";
   }
   if (isOpen && Store.can("close")) {
@@ -1363,7 +1410,7 @@ function callCard(c) {
   var respondRow = "";
   if (isOpen && me.role === "member" && !responding) {
     respondRow = '<div class="card-respond">' +
-      '<label class="card-respond-label" for="eta-' + c.id + '">ETA (min)</label>' +
+      '<label class="card-respond-label" for="eta-' + c.id + '">Minutes away</label>' +
       '<input type="text" class="card-eta" id="eta-' + c.id + '" data-call="' + c.id + '" placeholder="e.g. 15 min" autocomplete="off">' +
       '<button type="button" class="btn small card-respond-btn" data-action="card-respond" data-id="' + c.id + '">Respond</button>' +
       '<div class="card-eta-error" role="alert" hidden></div>' +
@@ -1384,8 +1431,8 @@ function callCard(c) {
     (canSee
       ? '<div class="card-row"><span class="ic">' + ICONS.phone + '</span><span class="val"><strong>' + esc(callerText(c)) + "</strong> — " + (hasPhone(c) ? '<a href="tel:' + esc(c.callerPhone.replace(/[^0-9+]/g, "")) + '">' + esc(c.callerPhone) + "</a>" : '<span class="dim">No callback number</span>') + "</span></div>"
       : '<div class="card-row"><span class="ic">' + ICONS.phone + '</span><span class="val dim">' + (c.status === "closed"
-          ? "Caller hidden after close — an approved grant is needed to see it."
-          : "Caller hidden — visible only while you are responding to this call, or with an approved grant.") + "</span></div>") +
+          ? "Caller hidden after close."
+          : "Caller hidden until you respond.") + "</span></div>") +
     (c.notes ? '<div class="card-row"><span class="ic">' + ICONS.clip + '</span><span class="val note">' + esc(c.notes) + "</span></div>" : "") +
     '<div class="pills">' + pills + "</div>" + respondRow + bar +
     "</article>";
@@ -1625,7 +1672,7 @@ function homeReqRow(r) {
   else if (r.status === "approved") {
     st = (r.expiresAt && new Date(r.expiresAt).getTime() <= Date.now())
       ? "Approved — grant expired " + fmtDT(r.expiresAt)
-      : "Approved" + (r.expiresAt ? " until " + fmtDT(r.expiresAt) : " (forever)");
+      : "Approved" + (r.expiresAt ? " until " + fmtDT(r.expiresAt) : "");
   } else st = "Denied by a dispatcher";
   return '<button type="button" class="home-row" data-action="open-call" data-id="' + r.callId + '">' +
     '<span class="home-row-text"><strong>' + esc(rc ? rc.incident : r.callId) + (rc ? " — " + esc(rc.nature) : "") + "</strong>" +
@@ -1729,6 +1776,10 @@ function viewCalls() {
     '<div class="stat"><span class="stat-n">' + nClosed + '</span><span class="stat-l">Closed</span></div></div>';
   h += '<div class="search-box"><label for="call-search" class="sr-only">Search calls</label>' +
     '<input type="search" id="call-search" placeholder="Search address, incident, nature, unit…" autocomplete="off" enterkeyhint="search" value="' + esc(App.callQuery || "") + '"></div>';
+  // One on/off switch between Open and Closed (owner, 2026-11-30).
+  var showClosed = App.callsView === "closed";
+  h += '<button type="button" class="calls-switch" role="switch" aria-checked="' + showClosed + '" aria-label="Show closed calls" data-action="calls-toggle">' +
+    '<span class="cs-opt' + (showClosed ? "" : " on") + '">Open</span><span class="cs-opt' + (showClosed ? " on" : "") + '">Closed</span></button>';
   return h + '<div id="calls-results">' + callsResultsHTML() + "</div>";
 }
 // Text a call can be found by. Caller name/number are included only
@@ -1751,14 +1802,17 @@ function callsResultsHTML() {
   var open = Store.state.calls.filter(function (c) { return (isMember ? c.status === "open" : c.status !== "closed") && match(c); });
   var closed = Store.state.calls.filter(function (c) { return c.status === "closed" && match(c); });
   var h = "";
+  var showClosed = App.callsView === "closed";
+  var shown = showClosed ? closed : open, other = showClosed ? open : closed;
   if (words.length) {
-    var n = open.length + closed.length;
-    h += '<p class="search-count" role="status">' + (n ? n + (n === 1 ? " call matches" : " calls match") : "No calls match") + " “" + esc(App.callQuery.trim()) + "”. " +
+    var n = shown.length;
+    h += '<p class="search-count" role="status">' + (n ? n + (n === 1 ? " call matches" : " calls match") : "No " + (showClosed ? "closed" : "open") + " calls match") + " “" + esc(App.callQuery.trim()) + "”." +
+      (other.length ? " " + other.length + " more in " + (showClosed ? "Open" : "Closed") + "." : "") + " " +
       '<button type="button" class="link-btn" data-action="search-clear">Clear search</button></p>';
     if (!n) return h;
   }
-  h += "<h2>" + (isMember ? "Open" : "Open &amp; drafts") + "</h2>" + (open.length ? open.map(callCard).join("") : '<p class="empty">' + (words.length ? "No open calls match." : "No open calls.") + "</p>");
-  h += "<h2>Closed</h2>" + (closed.length ? closed.map(callCard).join("") : '<p class="empty">' + (words.length ? "No closed calls match." : "No closed calls yet.") + "</p>");
+  if (showClosed) h += "<h2>Closed</h2>" + (closed.length ? closed.map(callCard).join("") : '<p class="empty">No closed calls yet.</p>');
+  else h += "<h2>" + (isMember ? "Open" : "Open &amp; drafts") + "</h2>" + (open.length ? open.map(callCard).join("") : '<p class="empty">No open calls.</p>');
   return h;
 }
 
@@ -1805,6 +1859,7 @@ function viewNewCall() {
     '<section class="panel"><h2 class="panel-title">Caller</h2>' +
     '<label for="nc-name">Caller name <span class="req-hint">(optional)</span></label><input type="text" id="nc-name" name="callerName" autocomplete="off" value="' + esc(d.callerName || "") + '">' +
     '<label for="nc-phone">Callback number <span class="req">*</span> <span class="req-hint">(required unless ticked below)</span></label><input type="tel" id="nc-phone" name="callerPhone" placeholder="555-0100" autocomplete="off"' + (d.noCallback ? " disabled" : ' aria-required="true"') + ' value="' + esc(d.noCallback ? "" : (d.callerPhone || "")) + '">' +
+    '<p id="nc-phone-err" class="field-err" role="alert" hidden></p>' +
     '<label class="check"><input type="checkbox" id="nc-no-callback" name="noCallback"' + (d.noCallback ? " checked" : "") + "> No callback number (the caller has no phone)</label>" +
     '<div id="nc-caller-hint">' + callerHint(d.callerPhone, editingOut ? editingOut.id : (editing ? editing.id : null)) + "</div>" +
     '<details class="more"' + (d.coordinates || d.mapsLink ? " open" : "") + "><summary>Location extras (optional)</summary>" +
@@ -1813,11 +1868,12 @@ function viewNewCall() {
     "</details></section>" +
     (editingOut ? '<fieldset class="panel alert-kinds"><legend class="panel-title">Priority</legend>' +
     '<label class="tile"><input type="radio" name="alertKind" value="normal"' + (alertKind !== "urgent" ? " checked" : "") + '> <span><strong>Normal</strong></span></label>' +
-    '<label class="tile tile-urgent"><input type="radio" name="alertKind" value="urgent"' + (alertKind === "urgent" ? " checked" : "") + '> <span><strong>Urgent</strong> — making an open call urgent alerts everyone again</span></label></fieldset>' :
+    '<label class="tile tile-urgent"><input type="radio" name="alertKind" value="urgent"' + (alertKind === "urgent" ? " checked" : "") + '> <span><strong>Urgent</strong> — alerts everyone again</span></label></fieldset>' :
     '<fieldset class="panel alert-kinds"><legend class="panel-title">Alert</legend>' +
-    '<label class="tile"><input type="radio" name="alertKind" value="normal"' + (alertKind === "normal" ? " checked" : "") + '> <span><strong>Normal</strong> — alert everyone in the org</span></label>' +
-    '<label class="tile tile-urgent"><input type="radio" name="alertKind" value="urgent"' + (alertKind === "urgent" ? " checked" : "") + '> <span><strong>Urgent</strong> — different sound/vibration, bypasses the app’s own night mute (in this prototype: shown as urgent)</span></label>' +
-    '<label class="tile"><input type="radio" name="alertKind" value="none"' + (alertKind === "none" ? " checked" : "") + '> <span><strong>Don’t notify</strong> — create silently</span></label></fieldset>') +
+    // Two choices, one short line each (UX review W9; "Don't notify"
+    // dropped 2026-11-30: Save as draft covers a call not ready yet).
+    '<label class="tile"><input type="radio" name="alertKind" value="normal"' + (alertKind !== "urgent" ? " checked" : "") + '> <span><strong>Normal</strong> — alerts everyone</span></label>' +
+    '<label class="tile tile-urgent"><input type="radio" name="alertKind" value="urgent"' + (alertKind === "urgent" ? " checked" : "") + '> <span><strong>Urgent</strong> — louder, even at night</span></label></fieldset>') +
     '<div id="nc-error" class="dlg-error" role="alert" hidden></div>' +
     '<div class="form-submit"><button class="btn btn-block" type="submit">' + (editingOut ? "Review changes" : "Review call") + "</button>" +
     (editingOut ? '<button class="btn secondary btn-block" type="button" data-action="cancel-edit-call">Cancel editing</button>' : "") + "</div>" +
@@ -1841,10 +1897,29 @@ function openAtAddrHTML(list) {
     return '<button type="button" class="linklike" data-action="open-call" data-id="' + esc(c.id) + '">' + esc(c.incident) + " " + esc(c.nature) + "</button>";
   }).join(", ") + ". Check it isn't the same call before putting this one out.</p>";
 }
+// Kinds of caller flag (UX review R6, 2026-11-30).
+var FLAG_CATS = { safety: "Safety concern", abusive: "Abusive or threatening", prank: "Prank or false calls", other: "Other" };
+function flagCatLabel(k) { return FLAG_CATS[k] || FLAG_CATS.other; }
+function flagFormHTML(c) {
+  var f = Store.callerFlag(c.callerPhone);
+  var cat = f ? (f.category || "other") : "";
+  var hist = Store.flagHistory(c.callerPhone);
+  return "<h2>" + (f ? "Edit caller flag" : "Flag this caller") + '</h2><form id="flag-form" data-call="' + esc(c.id) + '" novalidate>' +
+    '<label for="flag-cat">Kind of flag</label><select id="flag-cat" name="category">' +
+    (f ? "" : '<option value="">Choose…</option>') +
+    Object.keys(FLAG_CATS).map(function (k) { return '<option value="' + k + '"' + (k === cat ? " selected" : "") + ">" + esc(FLAG_CATS[k]) + "</option>"; }).join("") + "</select>" +
+    '<label for="flag-note">Note for dispatchers and responders (why, what to do)</label><textarea id="flag-note" name="note" rows="4">' + esc(f ? f.note : "") + "</textarea>" +
+    '<div id="dlg-error" class="dlg-error" role="alert" hidden></div>' +
+    '<div class="btn-row dlg-foot"><button class="btn" type="submit">Save flag</button><button class="btn secondary" type="button" data-action="open-call" data-id="' + esc(c.id) + '">Cancel</button></div></form>' +
+    (hist.length ? '<section class="detail-sec"><h3>Flag history</h3><ol class="timeline flag-hist">' + hist.map(function (e) {
+      return '<li><span class="tl-at">' + esc(whenText(e.at)) + '</span><span class="tl-text">' + esc({ flagged: "Flagged", edited: "Edited", removed: "Removed" }[e.action] || e.action) +
+        " by " + userName(e.by) + ": " + esc(flagCatLabel(e.category)) + ". " + esc(e.note) + "</span></li>";
+    }).join("") + "</ol></section>" : "");
+}
 function callerHint(phone, exceptId) {
   var h = "";
   var f = Store.callerFlag(phone);
-  if (f) h += '<p class="flag-warn"><strong>Flagged caller.</strong> ' + esc(f.note) + "</p>";
+  if (f) h += '<p class="flag-warn"><strong>Flagged caller' + (f.category ? ": " + esc(flagCatLabel(f.category)) : "") + ".</strong> " + esc(f.note) + "</p>";
   var past = Store.pastCallsFrom(phone, exceptId);
   if (past.length) h += '<p class="repeat-caller">This number called ' + (past.length === 1 ? "once" : past.length + " times") + " before: " +
     past.slice(0, 3).map(function (p) { return esc(p.incident) + " " + esc(p.nature) + " (" + esc(fmtDate(p.createdAt)) + ")"; }).join(", ") + ".</p>";
@@ -1861,7 +1936,7 @@ function newCallSummary(data) {
     "<dt>Notes</dt><dd>" + esc(data.notes || "—") + "</dd>" +
     "<dt>Coordinates</dt><dd>" + esc(data.coordinates || "—") + "</dd>" +
     "<dt>Maps link</dt><dd>" + esc(data.mapsLink || "—") + "</dd>" +
-    "<dt>" + (App.editingCallId ? "Priority" : "Alert") + "</dt><dd>" + esc({ normal: "Normal", urgent: "Urgent", none: "Don’t notify" }[data.alertKind] || data.alertKind) + "</dd></dl></div>" +
+    "<dt>" + (App.editingCallId ? "Priority" : "Alert") + "</dt><dd>" + esc(data.alertKind === "urgent" ? "Urgent" : "Normal") + "</dd></dl></div>" +
     (App.editingCallId ? '<div class="btn-stack"><button class="btn btn-block go" data-action="confirm-call" data-status="edit">Save changes</button>' +
     '<button class="btn secondary btn-block" data-action="cancel-summary">Back to edit</button></div>' :
     '<div class="btn-stack"><button class="btn btn-block go" data-action="confirm-call" data-status="open">Put out call</button>' +
@@ -1875,7 +1950,7 @@ function newCallSummary(data) {
 function equipLabel(it) { return it ? (it.tag ? it.tag + " · " : "") + it.name : ""; }
 // Why an item can't go on a call right now (null when it can).
 function equipBlocked(it) {
-  if (it.kind === "loan-only") return "Loan item — use Loan an item to the caller on the call.";
+  if (it.kind === "loan-only") return "Loan item — use Lend to the caller on a call.";
   if (it.status === "out-on-call") { var oc = it.callId ? Store.call(it.callId) : null; return "Already out on " + (oc ? oc.incident : "a call") + "."; }
   if (it.status === "out-on-loan") return "Out on loan.";
   if (it.status !== "in-stock") return "Not in stock.";
@@ -1886,7 +1961,9 @@ function equipBlocked(it) {
 // item on the call, or search by name or number and tap Add.
 var EQUIP_PICKER_MAX = 8;
 function equipPickerHTML(c) {
-  var canScan = !!(window.BarcodeDetector && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  // Any phone with a camera can scan: the built-in reader where there
+  // is one, the bundled jsQR reader elsewhere (iPhone, UX review W12).
+  var canScan = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
   var h = '<p class="detail-kicker">' + esc(c.incident) + " · " + esc(c.nature) + "</p><h2>Add equipment</h2>";
   h += '<form id="equip-code-form" data-call="' + c.id + '" novalidate>' +
     '<label for="eq-code">Item number or name</label>' +
@@ -1945,10 +2022,34 @@ function addEquipByCode(callId, code) {
   toast(equipLabel(it) + " is now on this call.");
   render(); openDialog(callDetailHTML(Store.call(c.id)));
 }
-// QR scanning uses the browser's own BarcodeDetector (Chrome on
-// Android has it; iPhone Safari does not, so the button is hidden
-// there and typing the number works the same). No library, no network.
-var eqScan = { stream: null, timer: null };
+// QR scanning uses the browser's own BarcodeDetector where it has one
+// (Chrome on Android). Elsewhere (iPhone Safari) it loads jsQR, a small
+// reader bundled in vendor/ (UX review W12, 2026-11-30): same site, no
+// other network call, loaded only the first time someone scans.
+var eqScan = { stream: null, timer: null, canvas: null };
+function loadJsQR() {
+  if (window.jsQR) return Promise.resolve(window.jsQR);
+  return new Promise(function (resolve, reject) {
+    var sc = document.createElement("script");
+    sc.src = "vendor/jsQR.js?v=" + APP_VERSION;
+    sc.onload = function () { window.jsQR ? resolve(window.jsQR) : reject(new Error("no jsQR")); };
+    sc.onerror = function () { reject(new Error("load failed")); };
+    document.head.appendChild(sc);
+  });
+}
+// One frame through jsQR: draw the video into a small canvas and read it.
+function jsqrDetect(video) {
+  var w = video.videoWidth, h = video.videoHeight;
+  if (!w || !h) return [];
+  var scale = Math.min(1, 640 / Math.max(w, h));
+  var cv = eqScan.canvas || (eqScan.canvas = document.createElement("canvas"));
+  cv.width = Math.round(w * scale); cv.height = Math.round(h * scale);
+  var ctx = cv.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(video, 0, 0, cv.width, cv.height);
+  var img = ctx.getImageData(0, 0, cv.width, cv.height);
+  var code = window.jsQR(img.data, cv.width, cv.height, { inversionAttempts: "dontInvert" });
+  return code && code.data ? [{ rawValue: code.data }] : [];
+}
 function stopEquipScan() {
   if (eqScan.timer) { clearTimeout(eqScan.timer); eqScan.timer = null; }
   if (eqScan.stream) { eqScan.stream.getTracks().forEach(function (t) { t.stop(); }); eqScan.stream = null; }
@@ -1956,12 +2057,15 @@ function stopEquipScan() {
 }
 function startEquipScan() {
   var form = $("#equip-code-form"), box = $("#eq-scan"), video = $("#eq-video"), note = $("#eq-scan-note");
-  if (!form || !box || !video || !window.BarcodeDetector) return;
+  if (!form || !box || !video) return;
   var callId = form.dataset.call;
-  var detector;
-  try { detector = new window.BarcodeDetector({ formats: ["qr_code"] }); } catch (e) { dlgError("This phone can’t read QR codes here. Type the item number instead."); return; }
+  var detector = null;
+  if (window.BarcodeDetector) { try { detector = new window.BarcodeDetector({ formats: ["qr_code"] }); } catch (e) { detector = null; } }
   box.hidden = false; note.textContent = "Point the camera at the item’s QR code.";
-  navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false }).then(function (stream) {
+  var ready = detector ? Promise.resolve(detector) : loadJsQR().then(function () {
+    return { detect: function (v) { try { return Promise.resolve(jsqrDetect(v)); } catch (e) { return Promise.reject(e); } } };
+  });
+  ready.then(function (d) { detector = d; return navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false }).then(function (stream) {
     if (box.hidden || !document.contains(video)) { stream.getTracks().forEach(function (t) { t.stop(); }); return; }
     eqScan.stream = stream; video.srcObject = stream;
     return video.play().then(function () {
@@ -1979,6 +2083,9 @@ function startEquipScan() {
       };
       tick();
     });
+  }); }, function () {
+    stopEquipScan();
+    dlgError("This phone can’t read QR codes here. Type the item number instead.");
   }).catch(function () {
     stopEquipScan();
     dlgError("Camera not available or not allowed. Type the item number instead.");
@@ -2081,6 +2188,7 @@ function callDetailHTML(c) {
   }
   var tel = canSee ? esc(c.callerPhone.replace(/[^0-9+]/g, "")) : "";
   var mapsUrl = navUrl(c);
+  if (canSee && c.status !== "draft" && (c.callerName || c.callerPhone)) Store.noteCallerView(c.id, me.id);
 
   var chips = ['<span class="badge st-' + esc(c.status) + '">' + esc(statusText(c)) + "</span>"];
   if (c.urgent) chips.push('<span class="badge urgent">Urgent</span>');
@@ -2094,7 +2202,7 @@ function callDetailHTML(c) {
   // the caller (the flag is about the caller, so it follows the same
   // privacy rule as the caller's name and number).
   var flag = canSee ? Store.callerFlag(c.callerPhone) : null;
-  if (flag) h += '<div class="flag-warn" role="note"><strong>Flagged caller.</strong> ' + esc(flag.note) + "</div>";
+  if (flag) h += '<div class="flag-warn" role="note"><strong>Flagged caller' + (flag.category ? ": " + esc(flagCatLabel(flag.category)) : "") + ".</strong> " + esc(flag.note) + "</div>";
   // Address notes can hold gate codes, so they follow the caller
   // privacy rule (UX review R5, 2026-11-30).
   var addrNote = canSee && c.address ? Store.addressNote(c.address) : "";
@@ -2104,8 +2212,17 @@ function callDetailHTML(c) {
   // One big Navigate button opens the address in Maps (Railway's call
   // screen leads with it); Call caller sits under it when allowed.
   h += '<a class="btn btn-block detail-nav" href="' + esc(mapsUrl) + '" target="_blank" rel="noopener">' + ICONS.route + "<span>Navigate</span></a>";
+  // The responder's own on-scene button sits right under Navigate
+  // (UX review W10, 2026-11-30): it is the one thing they tap there.
+  if (c.status === "open" && responding) {
+    var mine = c.responders.find(function (x) { return x.userId === me.id; });
+    h += '<section class="detail-sec onscene-top"><h3>On scene</h3>' + (mine.onSceneAt
+      ? '<p class="detail-note">You marked yourself on scene at ' + esc(whenText(mine.onSceneAt)) + '.</p><button class="btn secondary" data-action="off-scene" data-id="' + c.id + '" data-user="' + me.id + '">Not on scene yet</button>'
+      : '<button class="btn btn-block go" data-action="on-scene" data-id="' + c.id + '" data-user="' + me.id + '">I’m on scene</button>') +
+      (Store.can("unassign") ? "" : '<p class="detail-note">Only a dispatcher can take you off this call.</p>') + "</section>";
+  }
   if (canSee && hasPhone(c)) h += '<div class="detail-quick"><a class="btn secondary" href="tel:' + tel + '">' + ICONS.phone + "<span>Call caller</span></a>" +
-    '<a class="btn secondary" href="sms:' + tel + '">' + ICONS.chat + "<span>Text caller</span></a></div>";
+    '<a class="btn secondary" href="' + esc(smsHref(tel, c)) + '">' + ICONS.chat + "<span>Text caller</span></a></div>";
   if (c.status === "open" && !c.responders.length && Store.can("create-call")) {
     var sentBefore = c.notify !== false || c.alertAgainAt;
     h += '<div class="nudge" role="note"><p><strong>Nobody has responded yet.</strong> ' +
@@ -2113,9 +2230,9 @@ function callDetailHTML(c) {
       '<button class="btn secondary" data-action="resend-alert" data-id="' + c.id + '">' + ICONS.bell + "<span>" + (sentBefore ? "Send the alert again" : "Send an alert") + "</span></button></div>";
   }
 
-  h += '<dl class="kv detail-kv"><dt>Status</dt><dd>' + esc(statusText(c)) + "</dd>" +
-    (c.crossStreets ? "<dt>Cross streets</dt><dd>" + esc(c.crossStreets) + "</dd>" : "") +
-    "<dt>Vehicle</dt><dd>" + esc(vehicleText(c) || "—") + "</dd>" +
+  // Status is the first badge and cross streets sit under the
+  // address, so neither repeats here (UX review C7).
+  h += '<dl class="kv detail-kv"><dt>Vehicle</dt><dd>' + esc(vehicleText(c) || "—") + "</dd>" +
     "<dt>Notes</dt><dd>" + esc(c.notes || "—") + "</dd>";
   if (c.coordinates) h += "<dt>Coordinates</dt><dd>" + esc(c.coordinates) + "</dd>";
   if (c.mapsLink && isSafeMapsLink(c.mapsLink)) h += '<dt>Maps link</dt><dd><a href="' + esc(c.mapsLink) + '" target="_blank" rel="noopener">' + esc(c.mapsLink) + "</a></dd>";
@@ -2124,16 +2241,16 @@ function callDetailHTML(c) {
   } else if (c.status === "closed") {
     // Responders CAN still see the caller on a closed call (owner
     // reversal 2026-11-17); only non-responders need a grant.
-    h += "<dt>Caller</dt><dd class=\"muted\">Hidden after close. Request caller name + phone from a dispatcher (approval needed) — members who responded to this call can still see it.</dd>";
+    h += "<dt>Caller</dt><dd class=\"muted\">Hidden after close. Members who responded can still see it.</dd>";
   } else {
-    h += "<dt>Caller</dt><dd class=\"muted\">Hidden. Visible only while you are responding to this call, or with an approved grant.</dd>";
+    h += "<dt>Caller</dt><dd class=\"muted\">Hidden. Shown while you respond, or once a dispatcher approves.</dd>";
   }
   if (myReq) {
     var reqText;
     if (myReq.status === "pending") reqText = "Pending dispatcher approval.";
     else if (myReq.status === "approved") {
       if (myReq.expiresAt && new Date(myReq.expiresAt).getTime() <= Date.now()) reqText = "Approved grant expired " + fmtDT(myReq.expiresAt) + " — you can request again.";
-      else reqText = "Approved — you can see the caller until " + (myReq.expiresAt ? fmtDT(myReq.expiresAt) : "forever") + ".";
+      else reqText = "Approved — you can see the caller" + (myReq.expiresAt ? " until " + fmtDT(myReq.expiresAt) : "") + ".";
     } else reqText = "Denied by a dispatcher — you can request again.";
     h += "<dt>Your request</dt><dd>" + reqText + "</dd>";
   }
@@ -2151,60 +2268,71 @@ function callDetailHTML(c) {
       return '<span class="equip-out-row"><span>' + name + "</span></span>";
     }).join("");
   }
-  h += "<dt>Equipment out</dt><dd>" + equipOutHTML + "</dd></dl>";
+  h += "<dt>Equipment out</dt><dd>" + equipOutHTML + "</dd>";
+  // Loans stay tied to the call, not to its status, so they show here
+  // after a close and a reopen too (UX review E5, 2026-11-30). The
+  // borrower is usually the caller, so the name follows the caller rule.
+  var callLoans = Store.state.loans.filter(function (l) { return l.callId === c.id && l.status === "out"; });
+  if (callLoans.length) h += "<dt>On loan</dt><dd>" + callLoans.map(function (l) {
+    var it = Store.item(l.itemId);
+    return '<span class="equip-out-row"><span>' + esc(it ? equipLabel(it) : "Loan item") + (canSee && l.borrower ? " to " + esc(l.borrower) : "") +
+      (l.dueDate ? ", due " + esc(fmtDay(l.dueDate)) : "") + (loanOverdue(l) ? ' <span class="badge eq-late">Overdue</span>' : "") + "</span></span>";
+  }).join("") + "</dd>";
+  h += "</dl>";
   // Dispatchers can fix a call once it is out (2026-11-29).
-  var staff = Store.can("create-call");
-  if (staff && (c.status === "open" || c.status === "closed")) {
-    var callerBtns = canSee && hasPhone(c) ? (flag
-      ? '<button class="btn secondary" data-action="flag-caller" data-id="' + c.id + '">Edit caller flag</button><button class="btn secondary" data-action="unflag-caller" data-id="' + c.id + '">Remove flag</button>'
-      : '<button class="btn secondary" data-action="flag-caller" data-id="' + c.id + '">Flag this caller</button>') : "";
-    h += '<div class="btn-row detail-edit"><button class="btn secondary" data-action="edit-call" data-id="' + c.id + '">' + ICONS.edit + "<span>Edit call</span></button>" +
-      (c.address ? '<button class="btn secondary" data-action="address-note" data-id="' + c.id + '">' + (addrNote ? "Edit address note" : "Add address note") + "</button>" : "") + callerBtns + "</div>";
+  // One ask for the caller's details, open or closed (UX review
+  // W13/C6, 2026-11-30). Hidden while a request is pending or a grant
+  // already covers the caller.
+  if ((me.role === "member" || me.role === "coordinator") && !canSee && (c.status === "open" || c.status === "closed") &&
+      !(myReq && myReq.status === "pending") && !grant && (c.status === "closed" || hasPhone(c))) {
+    h += '<button class="btn secondary btn-block" data-action="request-caller" data-id="' + c.id + '">Ask for caller details</button>' +
+      '<p class="muted ask-hint">A dispatcher has to approve it.</p>';
   }
+  // Dispatchers can fix a call once it is out (2026-11-29). Less-used
+  // tools sit under More (UX review H13/C8, 2026-11-30).
+  var staff = Store.can("create-call");
+  var moreBtns = "";
+  if (staff && (c.status === "open" || c.status === "closed")) {
+    if (c.address) moreBtns += '<button class="btn secondary" data-action="address-note" data-id="' + c.id + '">' + (addrNote ? "Edit address note" : "Address note") + "</button>";
+    if (canSee && hasPhone(c)) moreBtns += flag
+      ? '<button class="btn secondary" data-action="flag-caller" data-id="' + c.id + '">Edit flag</button><button class="btn secondary" data-action="unflag-caller" data-id="' + c.id + '">Remove flag</button>'
+      : '<button class="btn secondary" data-action="flag-caller" data-id="' + c.id + '">Flag caller</button>';
+  }
+  if (c.status === "open" && Store.can("unassign")) {
+    c.responders.forEach(function (r) {
+      moreBtns += '<button class="btn secondary" data-action="unassign" data-id="' + c.id + '" data-user="' + r.userId + '">Unassign ' + userName(r.userId) + "</button>";
+    });
+  }
+  if (staff && (c.status === "open" || c.status === "closed")) {
+    h += '<div class="btn-row detail-edit"><button class="btn secondary" data-action="edit-call" data-id="' + c.id + '">' + ICONS.edit + "<span>Edit call</span></button></div>";
+  }
+  if (moreBtns) h += '<details class="more detail-more"><summary>More</summary><div class="btn-row">' + moreBtns + "</div></details>";
 
   if (c.status === "open") {
     if (Store.can("respond") && !responding) {
       h += '<section class="detail-sec"><h3>Respond</h3><form id="respond-form" data-call="' + c.id + '">' +
-        '<label for="eta">ETA (required — e.g. 15 min or 1h 30m)</label><input type="text" id="eta" name="eta" placeholder="e.g. 15 min" autocomplete="off">' +
+        '<label for="eta">Your ETA</label><input type="text" id="eta" name="eta" placeholder="e.g. 15 min" autocomplete="off">' +
         '<div class="eta-chips" role="group" aria-label="Quick ETA">' + ["10 min", "15 min", "20 min", "30 min"].map(function (v) {
           return '<button type="button" class="chip" data-eta="' + v + '">' + v + "</button>";
         }).join("") + "</div>" +
 
         '<div id="dlg-error" class="dlg-error" role="alert" hidden></div>' +
-        '<div><button class="btn btn-block" type="submit">Respond to this call</button></div></form></section>';
-    }
-    if (responding) {
-      var mine = c.responders.find(function (x) { return x.userId === me.id; });
-      h += '<section class="detail-sec"><h3>On scene</h3>' + (mine.onSceneAt
-        ? '<p class="detail-note">You marked yourself on scene at ' + esc(whenText(mine.onSceneAt)) + '.</p><button class="btn secondary" data-action="off-scene" data-id="' + c.id + '" data-user="' + me.id + '">Not on scene yet</button>'
-        : '<button class="btn btn-block go" data-action="on-scene" data-id="' + c.id + '" data-user="' + me.id + '">I’m on scene</button>') + "</section>";
-      if (!Store.can("unassign")) h += '<p class="detail-note">You are responding to this call. Only a dispatcher can unassign you.</p>';
+        '<div><button class="btn btn-block" type="submit">Respond</button></div></form></section>';
     }
     var people = "";
     if (Store.can("backup") || responding) {
       people += c.backupNeeded
-        ? '<button class="btn secondary" data-action="backup-clear" data-id="' + c.id + '">Clear backup-needed</button>'
-        : '<button class="btn" data-action="backup-request" data-id="' + c.id + '">Request backup</button>';
+        ? '<button class="btn secondary" data-action="backup-clear" data-id="' + c.id + '">Got backup</button>'
+        : '<button class="btn" data-action="backup-request" data-id="' + c.id + '">Need backup</button>';
     }
-    if (Store.can("assign")) people += '<button class="btn secondary" data-action="add-member" data-id="' + c.id + '">Add a member</button>';
+    if (Store.can("assign")) people += '<button class="btn secondary" data-action="add-member" data-id="' + c.id + '">Add member</button>';
     if (Store.can("assign")) {
       c.responders.forEach(function (r) {
         if (r.userId === me.id) return; // own status lives under "On scene"
         people += r.onSceneAt
-          ? '<button class="btn secondary" data-action="off-scene" data-id="' + c.id + '" data-user="' + r.userId + '">' + "Undo " + userName(r.userId) + " on scene</button>"
-          : '<button class="btn secondary" data-action="on-scene" data-id="' + c.id + '" data-user="' + r.userId + '">Mark ' + userName(r.userId) + " on scene</button>";
+          ? '<button class="btn secondary" data-action="off-scene" data-id="' + c.id + '" data-user="' + r.userId + '">' + "Undo " + esc(responderLabel(Store.user(r.userId))) + " on scene</button>"
+          : '<button class="btn secondary" data-action="on-scene" data-id="' + c.id + '" data-user="' + r.userId + '">Mark ' + esc(responderLabel(Store.user(r.userId))) + " on scene</button>";
       });
-    }
-    if (Store.can("unassign")) {
-      c.responders.forEach(function (r) {
-        people += '<button class="btn secondary" data-action="unassign" data-id="' + c.id + '" data-user="' + r.userId + '">Unassign ' + userName(r.userId) + "</button>";
-      });
-    }
-    // No duplicate request while one is pending (or an active grant
-    // already covers the caller): the button is hidden, not just
-    // rejected on tap.
-    if ((me.role === "member" || me.role === "coordinator") && !responding && !canSee && hasPhone(c) && !(myReq && myReq.status === "pending")) {
-      people += '<button class="btn secondary" data-action="request-callback" data-id="' + c.id + '">Request callback number (dispatcher approval needed)</button>';
     }
     if (people) h += '<section class="detail-sec"><h3>People</h3><div class="btn-row">' + people + "</div></section>";
     if (responding || Store.can("create-call")) {
@@ -2225,7 +2353,7 @@ function callDetailHTML(c) {
         : '<p class="muted">No call equipment in stock right now.</p>');
       var loanable = Store.state.equipment.filter(function (e) { return e.kind === "loan-only" && e.status === "in-stock"; });
       if (loanable.length) {
-        h += '<form id="loan-form" class="subform" data-call="' + c.id + '"><label for="loan-item">Loan an item to the caller</label><select id="loan-item" name="itemId">' +
+        h += '<form id="loan-form" class="subform" data-call="' + c.id + '"><label for="loan-item">Lend to the caller</label><select id="loan-item" name="itemId">' +
           loanable.map(function (e) { return '<option value="' + e.id + '">' + esc(e.name) + "</option>"; }).join("") + "</select>" +
           '<label for="loan-borrower">Borrower name</label><input type="text" id="loan-borrower" name="borrower">' +
           '<label class="check"><input type="checkbox" name="collateral" id="loan-collateral"> Collateral collected</label>' +
@@ -2253,12 +2381,28 @@ function callDetailHTML(c) {
       '<button class="btn danger" data-action="delete-draft" data-id="' + c.id + '">Delete draft</button></div></section>';
   }
   if (c.status === "closed") {
-    if (Store.can("reopen")) h += '<button class="btn" data-action="reopen" data-id="' + c.id + '">Reopen call (responses, assignments and equipment stay as they were)</button>';
-    if (me.role === "member" && !(myReq && myReq.status === "pending") && !grant) h += '<button class="btn secondary" data-action="request-hidden" data-id="' + c.id + '">Request caller name + phone (dispatcher approval needed)</button>';
+    if (Store.can("reopen")) h += '<button class="btn" data-action="reopen" data-id="' + c.id + '">Reopen call</button><p class="muted ask-hint">Responders and equipment stay as they were.</p>';
   }
   h += timelineHTML(c);
+  if (staff && c.status !== "draft") {
+    var views = Store.callerViewsFor(c.id);
+    if (views.length) h += '<details class="more caller-views"><summary>Who saw the caller (' + views.length + ")</summary><ol class=\"timeline\">" +
+      views.map(function (v) { return '<li><span class="tl-at">' + esc(whenText(v.at)) + '</span><span class="tl-text">' + userName(v.userId) + "</span></li>"; }).join("") + "</ol></details>";
+  }
   h += '<div class="dlg-foot"><button class="btn secondary btn-block" data-action="close-dialog">Cancel</button></div>';
   return h;
+}
+// Text caller opens the phone's own messages app with the first
+// responder's ETA filled in (owner, 2026-11-30): "On the way, about
+// 15 min." The member still reads it and taps Send there.
+function etaTextFor(c) {
+  if (c.status !== "open") return "";
+  var r = c.responders.find(function (x) { return x.eta && x.eta !== "—"; });
+  return r ? "On the way, about " + r.eta + "." : "";
+}
+function smsHref(tel, c) {
+  var body = etaTextFor(c);
+  return "sms:" + tel + (body ? "?&body=" + encodeURIComponent(body) : "");
 }
 // "Silver Honda Accord · plate ABC-1234"
 function vehicleText(c) {
@@ -2439,12 +2583,12 @@ function viewRequests() {
     var c = Store.call(r.callId);
     return '<article class="card light item"><h3>' + userName(r.requesterId) + " — " + esc(c ? c.incident : r.callId) + "</h3>" +
       '<p>Fields: ' + esc(r.fields.join(", ")) + "</p>" +
-      '<label for="dur-' + r.id + '">Grant duration</label><select id="dur-' + r.id + '"><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option><option value="">Forever</option></select>' +
+      '<label for="dur-' + r.id + '">Grant duration</label><select id="dur-' + r.id + '">' + DURATIONS.map(function (m) { return '<option value="' + m + '">' + DURATION_LABELS[m] + "</option>"; }).join("") + "</select>" +
       '<div class="btn-row"><button class="btn" data-action="approve-request" data-id="' + r.id + '">Approve</button>' +
       '<button class="btn danger" data-action="deny-request" data-id="' + r.id + '">Deny</button></div></article>';
   }).join("") : '<p class="empty">No pending requests.</p>');
   h += "<h2>Decided (log)</h2>" + (done.length ? '<div class="table-scroll"><table class="stack-narrow"><thead><tr><th>Who</th><th>Call</th><th>Fields</th><th>Status</th><th>Duration</th><th>Approved by</th><th>Expires</th></tr></thead><tbody>' +
-    done.map(function (r) { var c = Store.call(r.callId); return "<tr><td data-label=\"Who\">" + userName(r.requesterId) + "</td><td data-label=\"Call\">" + esc(c ? c.incident : r.callId) + "</td><td data-label=\"Fields\">" + esc(r.fields.join(", ")) + "</td><td data-label=\"Status\">" + esc(r.status) + "</td><td data-label=\"Duration\">" + (r.durationMinutes ? r.durationMinutes + " min" : (r.status === "approved" ? "forever" : "—")) + "</td><td data-label=\"Approved by\">" + (r.approvedBy ? userName(r.approvedBy) : "—") + "</td><td data-label=\"Expires\">" + (r.expiresAt ? fmtDT(r.expiresAt) : "—") + "</td></tr>"; }).join("") + "</tbody></table></div>" : '<p class="empty">Nothing yet.</p>');
+    done.map(function (r) { var c = Store.call(r.callId); return "<tr><td data-label=\"Who\">" + userName(r.requesterId) + "</td><td data-label=\"Call\">" + esc(c ? c.incident : r.callId) + "</td><td data-label=\"Fields\">" + esc(r.fields.join(", ")) + "</td><td data-label=\"Status\">" + esc(r.status) + "</td><td data-label=\"Duration\">" + (r.durationMinutes ? (DURATION_LABELS[r.durationMinutes] || r.durationMinutes + " min") : "—") + "</td><td data-label=\"Approved by\">" + (r.approvedBy ? userName(r.approvedBy) : "—") + "</td><td data-label=\"Expires\">" + (r.expiresAt ? fmtDT(r.expiresAt) : "—") + "</td></tr>"; }).join("") + "</tbody></table></div>" : '<p class="empty">Nothing yet.</p>');
   h += '<h2>Activity log</h2><ul class="log">' + Store.state.activityLog.slice(0, 30).map(function (a) { return '<li><span class="log-at">' + fmtDT(a.at) + "</span> " + esc(a.text) + "</li>"; }).join("") + "</ul>";
   return h;
 }
@@ -2509,7 +2653,7 @@ function viewData() {
     (canReset
       ? '<form id="import-form"><label for="import-file">Import data from a JSON file (replaces everything)</label><input type="file" id="import-file" name="file" accept=".json,application/json"><div><button class="btn" type="submit">Import</button></div></form>' +
         '<button class="btn secondary" data-action="data-reset">Reset to fake seed data</button>' +
-        '<button class="btn danger" data-action="data-clear">Clear all my data (blank slate — calls, equipment, addresses, fleet, loans and requests all gone; members stay so you can sign in)</button>'
+        '<button class="btn danger" data-action="data-clear">Clear all data</button>'
       : '<p class="muted">Reset, clear and import need a coordinator or super admin.</p>') +
     "<h2>What’s stored right now</h2><dl class=\"kv\">" +
     "<dt>Calls</dt><dd>" + (me.role === "member" ? Store.state.calls.filter(function (c) { return c.status !== "draft"; }).length : Store.state.calls.length) + "</dd><dt>Members</dt><dd>" + Store.state.users.length + "</dd>" +
@@ -2619,6 +2763,9 @@ document.addEventListener("click", function (e) {
     case "close-dialog": closeDialog(); break;
     case "print-labels": window.print(); break;
     case "ask-yes": { var yes = App.pendingAsk; App.pendingAsk = null; closeDialog(); if (yes) yes(); break; }
+    case "calls-toggle":
+      App.callsView = App.callsView === "closed" ? "open" : "closed";
+      render(); var sw = $(".calls-switch"); if (sw) sw.focus(); break;
     case "open-call": stopEquipScan(); c = Store.call(id); if (c) {
       // Drafts are dispatcher+ only (D1): a member must never open
       // one, even if its id is reached some other way.
@@ -2656,7 +2803,7 @@ document.addEventListener("click", function (e) {
         App.pendingCall = { nature: c.nature, address: c.address, crossStreets: c.crossStreets || "", vehicle: c.vehicle,
           vehicleColor: c.vehicleColor || "", plate: c.plate || "", callerName: c.callerName,
           callerPhone: c.callerPhone, noCallback: !hasPhone(c), notes: c.notes, coordinates: c.coordinates, mapsLink: c.mapsLink,
-          alertKind: c.urgent ? "urgent" : (c.notify ? "normal" : "none"), saveAddress: false };
+          alertKind: c.urgent ? "urgent" : "normal", saveAddress: false };
         App.editingDraftId = c.id; App.idemKey = null;
         App.tab = "new"; closeDialog(); render();
       }
@@ -2720,10 +2867,9 @@ document.addEventListener("click", function (e) {
     // the toast. Without the re-render the detail showed nothing
     // (M1, pass 5): the button looked unchanged and the toast sat
     // behind the dialog overlay.
-    case "request-callback": r = Store.requestHidden(id, ["phone"]); if (r.ok) { toast("Request sent — a dispatcher must approve it."); c = Store.call(id); if (c && $("#dlg").open) openDialog(callDetailHTML(c)); } else showError(r.error); break;
-    case "request-hidden": r = Store.requestHidden(id, ["name", "phone"]); if (r.ok) { toast("Request sent — a dispatcher must approve it."); c = Store.call(id); if (c && $("#dlg").open) openDialog(callDetailHTML(c)); } else showError(r.error); break;
+    case "request-caller": r = Store.requestHidden(id, ["name", "phone"]); if (r.ok) { toast("Request sent — a dispatcher must approve it."); c = Store.call(id); if (c && $("#dlg").open) openDialog(callDetailHTML(c)); } else showError(r.error); break;
     case "approve-request": {
-      var dur = $("#dur-" + id); var mins = dur && dur.value ? parseInt(dur.value, 10) : null;
+      var dur = $("#dur-" + id); var mins = dur && dur.value ? parseInt(dur.value, 10) : 15;
       r = Store.approveHidden(id, mins); if (r.ok) toast("Request approved."); else toastErr(r.error); render(); break;
     }
     case "deny-request": r = Store.denyHidden(id); if (r.ok) toast("Request denied."); else toastErr(r.error); render(); break;
@@ -2761,12 +2907,7 @@ document.addEventListener("click", function (e) {
     }
     case "flag-caller": {
       c = Store.call(id); if (!c) break;
-      var f0 = Store.callerFlag(c.callerPhone);
-      askText(f0 ? "Edit caller flag" : "Flag this caller", "Note for dispatchers and responders (why, what to do)", f0 ? f0.note : "", "Save flag", function (v) {
-        var rr = Store.flagCaller(c.callerPhone, v);
-        if (rr.ok) { toast("Caller flagged."); render(); setTimeout(function () { openDialog(callDetailHTML(Store.call(id))); }, 0); } else dlgError(rr.error);
-        return rr;
-      });
+      openDialog(flagFormHTML(c));
       break;
     }
     case "unflag-caller":
@@ -2788,7 +2929,7 @@ document.addEventListener("click", function (e) {
         nature: data.nature, address: data.address, crossStreets: data.crossStreets, vehicle: data.vehicle,
         vehicleColor: data.vehicleColor, plate: data.plate, callerName: data.callerName,
         callerPhone: data.noCallback ? "" : data.callerPhone, noCallback: !!data.noCallback, notes: data.notes, coordinates: data.coordinates, mapsLink: data.mapsLink,
-        urgent: data.alertKind === "urgent", notify: data.alertKind !== "none", saveAddress: data.saveAddress
+        urgent: data.alertKind === "urgent", notify: true, saveAddress: data.saveAddress
       };
       if (App.editingCallId) {
         var editedId = App.editingCallId;
@@ -2930,6 +3071,16 @@ document.addEventListener("submit", function (e) {
     $("#nc-summary").scrollIntoView({ behavior: "smooth", block: "start" });
     return;
   }
+  if (f.id === "flag-form") {
+    var fc = Store.call(f.dataset.call);
+    if (!fc) return;
+    var hadFlag = !!Store.callerFlag(fc.callerPhone);
+    r = Store.flagCaller(fc.callerPhone, fd.get("note"), fd.get("category") || "");
+    if (!r.ok) { dlgError(r.error); return; }
+    if (!r.unchanged) toast(hadFlag ? "Flag updated." : "Caller flagged.");
+    render(); openDialog(callDetailHTML(Store.call(fc.id)));
+    return;
+  }
   if (f.id === "ask-form") {
     var fnAsk = App.pendingAsk;
     if (!fnAsk) { closeDialog(); return; }
@@ -3015,7 +3166,9 @@ document.addEventListener("input", function (e) {
     var res = $("#calls-results"); if (res) res.innerHTML = callsResultsHTML();
     return;
   }
+  if (e.target.id === "nc-phone") phoneFieldCheck(false);
   if (e.target.id === "nc-no-callback") {
+    phoneFieldCheck(false);
     var ph = $("#nc-phone");
     if (ph) { ph.disabled = e.target.checked; if (e.target.checked) ph.removeAttribute("aria-required"); else ph.setAttribute("aria-required", "true"); }
     var cbox = $("#nc-caller-hint"); if (cbox && e.target.checked) cbox.innerHTML = "";
@@ -3034,6 +3187,17 @@ document.addEventListener("input", function (e) {
     return '<button type="button" class="btn small secondary" data-suggest="' + esc(n) + '">' + esc(n) + "</button>";
   }).join("") + ' <span class="muted">(suggestion only — tap to use, or ignore)</span></div>';
 });
+// Callback number checked as the field loses focus (UX review W8,
+// 2026-11-30), not only at Review. While typing, an error only clears.
+function phoneFieldCheck(onBlur) {
+  var ph = $("#nc-phone"), err = $("#nc-phone-err"); if (!ph || !err) return;
+  var noCb = $("#nc-no-callback") && $("#nc-no-callback").checked;
+  var v = ph.value.trim();
+  var bad = !noCb && v !== "" && phoneKey(v).length < 7;
+  if (bad && onBlur) { err.textContent = "That number looks too short. Enter at least 7 digits."; err.hidden = false; ph.setAttribute("aria-invalid", "true"); ph.setAttribute("aria-describedby", "nc-phone-err"); }
+  else if (!bad) { err.hidden = true; err.textContent = ""; ph.removeAttribute("aria-invalid"); ph.removeAttribute("aria-describedby"); }
+}
+document.addEventListener("focusout", function (e) { if (e.target && e.target.id === "nc-phone") phoneFieldCheck(true); });
 document.addEventListener("click", function (e) {
   // Quick ETA chips in the call detail fill the ETA box (still editable).
   var chip = e.target.closest("[data-eta]");

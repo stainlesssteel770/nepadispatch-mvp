@@ -103,8 +103,13 @@ window.DISPATCH_SEED = {
   // Flagged callers (phone digits) and notes saved with an address.
   // Fake notes for testing only.
   flaggedCallers: [
-    { phone: "5550104", note: "Fake flag for testing: confirm the exact spot by phone before sending anyone.", by: "u-coord", at: "2026-11-10T10:30:00" }
+    { phone: "5550104", category: "prank", note: "Fake flag for testing: confirm the exact spot by phone before sending anyone.", by: "u-coord", at: "2026-11-10T10:30:00" }
   ],
+  flagLog: [
+    { phone: "5550104", action: "flagged", category: "prank", note: "Fake flag for testing: confirm the exact spot by phone before sending anyone.", by: "u-coord", at: "2026-11-10T10:30:00" }
+  ],
+  // Who opened a call while its caller's number was showing (R7).
+  callerViews: [],
   addressNotes: {
     "45 Market St, Wilkes-Barre, PA": "Fake note: the lot entrance is on River St, gate code 1234."
   },
