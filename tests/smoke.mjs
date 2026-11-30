@@ -472,13 +472,13 @@ const loanCard = async () => await page.evaluate(() => {
   return card ? { btns: [...card.querySelectorAll("button")].map((b) => b.innerText.trim()), text: card.innerText } : { btns: [], text: "" };
 });
 let lb = await loanCard();
-check("15: an Out loan shows Mark returned and Collateral collected, and says none was collected", JSON.stringify(lb.btns) === JSON.stringify(["Mark returned", "Collateral collected"]) && /No collateral collected/.test(lb.text) && /\bOut\b/.test(lb.text), JSON.stringify(lb));
+check("15: an Out loan shows Mark returned and Collateral collected, and says none was collected", JSON.stringify(lb.btns) === JSON.stringify(["Mark returned", "Collateral collected", "Set due date"]) && /No collateral collected/.test(lb.text) && /\bOut\b/.test(lb.text), JSON.stringify(lb));
 await page.evaluate(() => { [...document.querySelectorAll(".card")].find((c) => c.innerText.includes("Loan — Test Loan Item")).querySelector('[data-action="loan-collateral"]').click(); });
 await sleep(250);
 await page.type("#ask-input", "$20 cash");
 await page.click('#ask-form button[type="submit"]'); await sleep(300);
 lb = await loanCard();
-check("15: marking collateral collected saves the notes and offers Edit collateral notes", JSON.stringify(lb.btns) === JSON.stringify(["Mark returned", "Edit collateral notes"]) && /Collateral collected/.test(lb.text) && /Collateral notes: \$20 cash/.test(lb.text), JSON.stringify(lb));
+check("15: marking collateral collected saves the notes and offers Edit collateral notes", JSON.stringify(lb.btns) === JSON.stringify(["Mark returned", "Edit collateral notes", "Set due date"]) && /Collateral collected/.test(lb.text) && /Collateral notes: \$20 cash/.test(lb.text), JSON.stringify(lb));
 await page.evaluate(() => { [...document.querySelectorAll(".card")].find((c) => c.innerText.includes("Loan — Test Loan Item")).querySelector('[data-action="loan-return"]').click(); });
 await sleep(300);
 const lr = await page.evaluate(() => { const l = DispatchStore.state.loans.find((x) => x.borrower === "Test Borrower"); const it = DispatchStore.item(l.itemId); return { st: l.status, item: it.status, toast: document.querySelector("#toast").innerText }; });
@@ -1686,8 +1686,8 @@ const swOk = await page.evaluate(async () => {
   const keys = await cache.keys();
   return { supported: true, active: !!reg.active, caches: names, entries: keys.map((k) => { const u = new URL(k.url); return (u.pathname.split("/").pop() || "root") + u.search; }) };
 });
-check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261130-ux5"), JSON.stringify(swOk));
-check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261130-ux5", "app.js?v=20261130-ux5", "seed.js?v=20261130-ux5", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
+check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261130-ideas4"), JSON.stringify(swOk));
+check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261130-ideas4", "app.js?v=20261130-ideas4", "seed.js?v=20261130-ideas4", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
 await page.setOfflineMode(true);
 await page.reload({ waitUntil: "domcontentloaded" });
 await sleep(600);
@@ -3281,6 +3281,84 @@ const p38g = await page.evaluate(() => [...document.querySelectorAll("#view th")
 await goTab("equipment");
 const p38h = await page.evaluate(() => { const hs = [...document.querySelectorAll("#view h1, #view h2, #view h3")].map((h) => +h.tagName[1]); let ok = true; for (let k = 1; k < hs.length; k++) if (hs[k] > hs[k - 1] + 1) ok = false; return ok; });
 check("38g: every table header has a name, and Equipment headings skip no level", p38g === 0 && p38h, JSON.stringify({ emptyTh: p38g, order: p38h }));
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+
+// 39. Four ideas (owner's yes 2026-11-30: "Add 1-4 skip number 5").
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+// (a) nudge: send the alert again when nobody has responded (G6)
+await setRole("u-disp");
+await goTab("calls");
+await openCard("INC-1043");
+const p39a = await page.evaluate(() => { const n = document.querySelector("#dlg-body .nudge"); return n ? n.innerText : ""; });
+await page.evaluate(() => document.querySelector('#dlg-body [data-action="resend-alert"]').click()); await sleep(400);
+const p39a2 = await page.evaluate(() => { const c = DispatchStore.call("c2"); return { ev: c.events.some((e) => e.text === "Alert sent again"), alert: DispatchStore.state.alerts.some((a) => a.callId === "c2" && /Still needs a responder: INC-1043/.test(a.text)), toast: document.querySelector("#toast").innerText, note: (document.querySelector("#dlg-body .nudge") || {}).innerText || "" }; });
+check("39a: a dispatcher can send the alert again on a call nobody has answered", /Nobody has responded yet/.test(p39a) && p39a2.ev && p39a2.alert && /Alert sent again/.test(p39a2.toast) && /Alert last sent again/.test(p39a2.note), JSON.stringify(p39a2));
+await closeDlg();
+await openCard("INC-1042");
+const p39a3 = await page.evaluate(() => !!document.querySelector("#dlg-body .nudge"));
+await closeDlg();
+await setRole("u-m4");
+await goTab("calls");
+await openCard("INC-1043");
+const p39a4 = await page.evaluate(() => !!document.querySelector("#dlg-body .nudge"));
+await closeDlg();
+check("39a: no nudge once someone responds, and none for members", !p39a3 && !p39a4, JSON.stringify({ covered: p39a3, member: p39a4 }));
+// (b) same-address warning on New call and in the review (E3)
+await setRole("u-disp");
+await goTab("new");
+await page.select("#nc-nature", "Lockout");
+await page.type("#nc-address", "45 market st wilkes-barre pa");
+await sleep(300);
+const p39b = await page.evaluate(() => { const e = document.querySelector("#nc-addr-note .same-addr"); return e ? e.innerText : ""; });
+await page.type("#nc-phone", "555-0177");
+await page.click('#new-call-form button[type="submit"]'); await sleep(300);
+const p39b2 = await page.evaluate(() => { const e = document.querySelector("#nc-summary .same-addr"); return e ? e.innerText : ""; });
+check("39b: typing an address with an open call warns and names it, on the form and the review", /Already open at this address: INC-1043/.test(p39b) && /INC-1043/.test(p39b2), JSON.stringify({ p39b, p39b2 }));
+// (c) no callback number switch (E2)
+await goTab("calls"); await goTab("new");
+await page.select("#nc-nature", "Flat Tire");
+await page.type("#nc-address", "I-81 S mile marker 160");
+await page.click('#new-call-form button[type="submit"]'); await sleep(300);
+const p39c0 = await page.evaluate(() => { const e = document.querySelector("#nc-error"); return e && !e.hidden ? e.innerText : ""; });
+await page.click("#nc-no-callback"); await sleep(150);
+const p39cDis = await page.evaluate(() => document.querySelector("#nc-phone").disabled);
+await page.click('#new-call-form button[type="submit"]'); await sleep(300);
+const p39cRev = await page.evaluate(() => (document.querySelector("#nc-summary") || {}).innerText || "");
+await clickAction("confirm-call", { status: "open" }); await sleep(400);
+const p39c = await page.evaluate(() => { const c = DispatchStore.state.calls.find((x) => x.address === "I-81 S mile marker 160"); return c ? { id: c.id, inc: c.incident, phone: c.callerPhone } : null; });
+check("39c: ticking No callback number lets a call go out with no phone", /callback number/.test(p39c0) && p39cDis && /No callback number/.test(p39cRev) && !!p39c && p39c.phone === "", JSON.stringify({ p39c0, p39cDis, p39c }));
+await goTab("calls");
+const p39cCard = await page.evaluate((inc) => { const c = [...document.querySelectorAll(".card")].find((x) => x.innerText.includes(inc)); return { text: c.innerText, segs: [...c.querySelectorAll(".bar-seg")].map((b) => b.innerText.trim()) }; }, p39c.inc);
+await openCard(p39c.inc);
+const p39cDlg = await page.evaluate(() => ({ text: document.querySelector("#dlg-body").innerText, tel: !!document.querySelector('#dlg-body .detail-quick'), flag: !!document.querySelector('#dlg-body [data-action="flag-caller"]') }));
+await closeDlg();
+check("39c: the card and sheet say No callback number, with no Call, Text or flag buttons", /No callback number/.test(p39cCard.text) && p39cCard.segs.indexOf("Call") === -1 && /No callback number/.test(p39cDlg.text) && !p39cDlg.tel && !p39cDlg.flag, JSON.stringify({ segs: p39cCard.segs, tel: p39cDlg.tel, flag: p39cDlg.flag }));
+await setRole("u-m4");
+await goTab("calls");
+await openCard(p39c.inc);
+const p39cReq = await page.evaluate(() => !!document.querySelector('#dlg-body [data-action="request-callback"]'));
+await closeDlg();
+check("39c: members get no Request callback number button when there is no number", !p39cReq);
+// (d) loan due dates and overdue badge (G10)
+await setRole("u-disp");
+await goTab("equipment");
+const p39d = await page.evaluate(() => { const l = [...document.querySelectorAll(".loan")].find((x) => /Spare tire/.test(x.innerText)); const h = [...document.querySelectorAll("#view h2")].find((x) => /Loans/.test(x.innerText)); return { card: l ? l.innerText : "", badge: l ? (l.querySelector(".badge") || {}).innerText : "", head: h ? h.innerText : "" }; });
+check("39d: an Out loan past its due date shows Overdue, and the Loans heading counts it", p39d.badge === "Overdue" && /Overdue: was due back Nov 17/.test(p39d.card) && /1 overdue/.test(p39d.head), JSON.stringify(p39d));
+const p39d2 = await page.evaluate(() => {
+  const past = DispatchStore.setLoanDue("l1", "2020-01-01");
+  const t = new Date(Date.now() + 3 * 86400000); const ds = t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") + "-" + String(t.getDate()).padStart(2, "0");
+  const ok = DispatchStore.setLoanDue("l1", ds);
+  return { past: past.ok ? "" : past.error, ok: ok.ok, due: DispatchStore.state.loans.find((l) => l.id === "l1").dueDate === ds };
+});
+await goTab("calls"); await goTab("equipment");
+const p39d3 = await page.evaluate(() => { const l = [...document.querySelectorAll(".loan")].find((x) => /Spare tire/.test(x.innerText)); return { badge: (l.querySelector(".badge") || {}).innerText, due: /Due back/.test(l.innerText), btn: !!l.querySelector('[data-action="loan-due"]') }; });
+check("39d: a due date can't be in the past; a future one shows Due back and the loan is Out", /can't be in the past/.test(p39d2.past) && p39d2.ok && p39d2.due && p39d3.badge === "Out" && p39d3.due && p39d3.btn, JSON.stringify({ p39d2, p39d3 }));
+await page.evaluate(() => [...document.querySelectorAll(".loan")].find((x) => /Spare tire/.test(x.innerText)).querySelector('[data-action="loan-due"]').click()); await sleep(300);
+const p39d4 = await page.evaluate(() => { const i = document.querySelector("#ask-input"); return i ? i.type : ""; });
+await page.evaluate(() => { document.querySelector("#ask-input").value = ""; }); await page.click('#ask-form button[type="submit"]'); await sleep(300);
+const p39d5 = await page.evaluate(() => DispatchStore.state.loans.find((l) => l.id === "l1").dueDate);
+check("39d: Change due date opens a date picker, and clearing it removes the due date", p39d4 === "date" && p39d5 === "", JSON.stringify({ p39d4, p39d5 }));
 await page.evaluate(() => { DispatchStore.resetToSeed(); });
 
 check("no page errors", errors.length === 0, errors.join(" | ").slice(0, 300));

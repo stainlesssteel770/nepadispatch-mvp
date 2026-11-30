@@ -46,7 +46,7 @@ Fix 8 — footer spacing (UI/UX test v2, Finding 9, sev 1; owner-approved 2026-1
 
 Polish pass 2 (review + redesign, 2026-11-25): full review, broken/rough flows fixed, and a cleaner mobile-first look on top of the existing layout. Card colour meanings, labels and every settled owner decision unchanged. MERGED to main 2026-11-25 (PR #1, commit 96f46ae) and live-verified; `?v=20261125-polish`, 292/292 smoke checks; also adds on-scene status and Calls search. See "Polish pass 2 — 2026-11-25" below.
 
-New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261130-ux5`, 356/356 smoke checks. See "New look — 2026-11-29", "Equipment picker + staff Home — 2026-11-29", "Review batch — 2026-11-29", "No new-call banner — 2026-11-29" "UX review security fixes — 2026-11-30" and "Five UX review fixes — 2026-11-30" below.
+New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261130-ideas4`, 365/365 smoke checks. See "New look — 2026-11-29", "Equipment picker + staff Home — 2026-11-29", "Review batch — 2026-11-29", "No new-call banner — 2026-11-29" "UX review security fixes — 2026-11-30" "Five UX review fixes — 2026-11-30" and "Four ideas — 2026-11-30" below.
 
 ## Architecture
 
@@ -214,6 +214,7 @@ localStorage, with “Reset to fake seed data”, “Clear all my data”
 
 **Changed 2026-11-29 (owner: "Don't need the banner on top showing new calls/incidents"):** the banner under the header no longer shows new or newly urgent calls; it shows only backup requests (with their dismiss ✕). New-call alerts are still recorded in the data. Supersedes the earlier banner behaviour for new calls. See "No new-call banner — 2026-11-29".
 **Changed 2026-11-30 (owner approved five fixes from the UX review: "Approved your 5 list here"):** (1) address notes show only to people who can see the caller; (2) a call with equipment still out can now be closed in one step: Close names the item and offers "Return and close", and the close form says what is out and its button reads "Return equipment and close" — closing returns the item to stock. This supersedes "Equipment must be returned before a call can close" as a separate step; equipment is still never left out on a closed call; (3) the caller name is optional, and a call needs an address OR a location (a description such as "I-81 N near exit 170", coordinates, or a Maps link) instead of a street address — supersedes the earlier required Caller name and Address; the callback number stays required; (4) dispatchers can respond to calls and mark themselves on scene, like members; (5) the Interstate placeholder button and the fake "use my location" ETA are removed (the Interstate close outcome stays), a Text caller button sits beside Call caller, a member hears in the banner when their caller request is approved or denied, and contrast and screen-reader fixes. See "Five UX review fixes — 2026-11-30".
+**Added 2026-11-30 (owner: "Add 1-4 skip number 5"):** (1) a dispatcher or coordinator can send a call's alert again when nobody has responded; (2) New call warns when the address already has an open call (not blocking); (3) a "No callback number" switch lets a call go out with no phone — this supersedes "callback number always required" only when the switch is ticked; (4) loans can carry an optional due date, and an Out loan past it shows Overdue. Idea 5, a first-run intro for new members, was declined: don't build it unless the owner asks. See "Four ideas — 2026-11-30".
 
 **Added 2026-11-29, review batch (owner's yes to each item):** dispatchers can edit a call, open or closed (making an open call urgent alerts everyone again); every call has a timeline; repeat callers show their earlier calls; flagged callers show a warning (only to people who can see the caller); calls take car colour and plate; addresses can carry a note; equipment QR labels print from the Equipment page; loans are just Out or Returned, with a Collateral collected check and a Collateral notes box (how and what was collected); My stats, Reports and My history are one Activity page; the test-data warning shows in the header tag, on New call and on My data (banner and footer removed); page intros are shorter. See "Review batch — 2026-11-29".
 
@@ -2525,3 +2526,44 @@ headers named and Equipment heading order.
 
 ### Asset version
 `20261130-ux5`.
+
+## Four ideas — 2026-11-30
+
+The owner picked four of the five ideas offered after the UX review fixes
+("Add 1-4 skip number 5"). The fifth, a first-run intro, was declined.
+ON BRANCH `redesign/new-look`, NOT merged.
+
+- **Send the alert again (G6):** on an open call nobody has responded
+  to, a dispatcher or coordinator sees "Nobody has responded yet" with
+  "Send the alert again" ("Send an alert" if it went out without one).
+  It records an alert ("Still needs a responder: …"), adds "Alert sent
+  again" to the timeline and the activity log, and the note then says
+  when it was last sent. Members don't see it; it goes away once anyone
+  responds. Like every alert here, nothing leaves the device.
+- **Same-address warning (E3):** while typing the address on New call,
+  and again on the review, "Already open at this address: INC-1043 …"
+  names any open call at the same address (case, spaces and punctuation
+  ignored), with a link to open it. It warns, it doesn't block.
+- **No callback number (E2):** a "No callback number (the caller has no
+  phone)" checkbox under Callback number. Ticked, the number field is
+  disabled and not required; the call is stored with an empty number.
+  Cards and the call sheet say "No callback number" and drop the Call,
+  Text caller and Flag caller buttons; members get no Request callback
+  number button for it; repeat-caller matching ignores it. Edit call
+  and drafts keep the box ticked for such calls.
+- **Loan due dates (G10):** the loan form has an optional "Due back"
+  date. Out loans show "Due back Dec 3", or "Overdue: was due back Nov
+  17" with an Overdue badge, and the Loans heading counts overdue loans.
+  Out loans have Set / Change due date (a date picker; empty removes
+  it). A due date can't be in the past. Out loans sort soonest due
+  first. The seed loan is due Nov 17, so it shows as overdue.
+
+### Tests — 365/365
+Section 39 (9 checks): send the alert again and when it shows;
+same-address warning on the form and review; no-callback switch, card
+and sheet, and no request button for members; overdue badge and count,
+past dates refused, date picker and clearing. Two loan checks in
+section 15 now expect the Set due date button.
+
+### Asset version
+`20261130-ideas4`.

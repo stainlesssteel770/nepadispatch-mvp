@@ -47,7 +47,7 @@ window.DISPATCH_SEED = {
   ],
   loans: [
     { id: "l1", itemId: "e6", callId: "c4", borrower: "Dana Demo", loanAgreed: true, status: "out", createdAt: "2026-11-10T10:00:00",
-      collateralCollected: true, collateralNote: "$40 cash deposit (fake)", returnedAt: null }
+      collateralCollected: true, collateralNote: "$40 cash deposit (fake)", dueDate: "2026-11-17", returnedAt: null }
   ],
   calls: [
     {
