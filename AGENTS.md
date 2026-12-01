@@ -67,4 +67,4 @@ node tests/smoke.mjs          # browser smoke tests (needs puppeteer-core + CHRO
 - `app.js` — Store (persistence + rules) + UI rendering + event handling.
   `window.DispatchStore` / `window.DispatchApp` are exposed for tests.
 - `vendor/jsQR.js` — jsQR 1.4.0 (Apache-2.0, licence beside it), the QR reader loaded only where the browser has no built-in one (iPhone). Same site, no network call. Keep it unchanged; see `vendor/README.md`.
-- `tests/smoke.mjs` — 384 headless-browser checks.
+- `tests/smoke.mjs` — 392 headless-browser checks.

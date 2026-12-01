@@ -46,7 +46,7 @@ Fix 8 — footer spacing (UI/UX test v2, Finding 9, sev 1; owner-approved 2026-1
 
 Polish pass 2 (review + redesign, 2026-11-25): full review, broken/rough flows fixed, and a cleaner mobile-first look on top of the existing layout. Card colour meanings, labels and every settled owner decision unchanged. MERGED to main 2026-11-25 (PR #1, commit 96f46ae) and live-verified; `?v=20261125-polish`, 292/292 smoke checks; also adds on-scene status and Calls search. See "Polish pass 2 — 2026-11-25" below.
 
-New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261130-batch21`, 384/384 smoke checks. See "New look — 2026-11-29", "Equipment picker + staff Home — 2026-11-29", "Review batch — 2026-11-29", "No new-call banner — 2026-11-29" "UX review security fixes — 2026-11-30" "Five UX review fixes — 2026-11-30", "Four ideas — 2026-11-30" and "Owner's per-item batch — 2026-11-30" below.
+New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261201-batch22`, 392/392 smoke checks. See "New look — 2026-11-29", "Equipment picker + staff Home — 2026-11-29", "Review batch — 2026-11-29", "No new-call banner — 2026-11-29" "UX review security fixes — 2026-11-30" "Five UX review fixes — 2026-11-30", "Four ideas — 2026-11-30", "Owner's per-item batch — 2026-11-30" and "Empty screens and a safer close — 2026-12-01" below.
 
 ## Architecture
 
@@ -216,6 +216,8 @@ localStorage, with “Reset to fake seed data”, “Clear all my data”
 **Changed 2026-11-29 (owner: "Don't need the banner on top showing new calls/incidents"):** the banner under the header no longer shows new or newly urgent calls; it shows only backup requests (with their dismiss ✕). New-call alerts are still recorded in the data. Supersedes the earlier banner behaviour for new calls. See "No new-call banner — 2026-11-29".
 **Changed 2026-11-30 (owner approved five fixes from the UX review: "Approved your 5 list here"):** (1) address notes show only to people who can see the caller; (2) a call with equipment still out can now be closed in one step: Close names the item and offers "Return and close", and the close form says what is out and its button reads "Return equipment and close" — closing returns the item to stock. This supersedes "Equipment must be returned before a call can close" as a separate step; equipment is still never left out on a closed call; (3) the caller name is optional, and a call needs an address OR a location (a description such as "I-81 N near exit 170", coordinates, or a Maps link) instead of a street address — supersedes the earlier required Caller name and Address; the callback number stays required; (4) dispatchers can respond to calls and mark themselves on scene, like members; (5) the Interstate placeholder button and the fake "use my location" ETA are removed (the Interstate close outcome stays), a Text caller button sits beside Call caller, a member hears in the banner when their caller request is approved or denied, and contrast and screen-reader fixes. See "Five UX review fixes — 2026-11-30".
 **Changed 2026-11-30 (owner's per-item answers to the full review list, "Ready to build … Second list … 4. Ok 5. Ok"):** grants no longer offer "forever": lengths are 15 min, 30 min, 1 hr, 1 day or 1 week, and an old forever grant now runs out a week after it was approved (supersedes "15 min / 30 min / 1 hr / forever" above). New calls drop the "Don't notify" alert choice: Normal or Urgent, with Save as draft for a call that isn't ready. Unchanged on the owner's word ("Leave as dispatch only can change"): only a dispatcher can unassign, and nobody edits ETAs. Caller details stay on closed calls for responders (second list 7: "No"). Declined for now: a warning when responding to a second call (7: "No warning"), quick chips on the card's ETA box ("No chips"), and items 15 and 17–20 ("not important for the test"). Still waiting on the owner: empty states (16), one outcome list (second list 2), an outcome sheet with Cancel and a longer Undo (3), and moving Exclude this address to Manage (6). See "Owner's per-item batch — 2026-11-30".
+
+**Changed 2026-12-01 (owner's answers "1. I guess let's try it 2. Quick close on the card should only have the 3 options 3. Ok 4. Ok"):** empty lists now say what fills them, and staff get a New call button on an empty Calls list (16). The card's quick close keeps exactly three outcomes, Corrected / Not corrected / Cancelled; no single shared outcome list (second list 2). The close choice is now a bottom sheet over a dimmed page with a full-width Cancel; it no longer times out or closes on a tap elsewhere, and Undo after a close lasts 20 seconds instead of 8 (supersedes the 8 s Undo and the tap-elsewhere dismiss) (3). Excluding an address from history suggestions moved off New call into Manage, where any address can be typed in (6). See "Empty screens and a safer close — 2026-12-01".
 **Added 2026-11-30 (owner: "Add 1-4 skip number 5"):** (1) a dispatcher or coordinator can send a call's alert again when nobody has responded; (2) New call warns when the address already has an open call (not blocking); (3) a "No callback number" switch lets a call go out with no phone — this supersedes "callback number always required" only when the switch is ticked; (4) loans can carry an optional due date, and an Out loan past it shows Overdue. Idea 5, a first-run intro for new members, was declined: don't build it unless the owner asks. See "Four ideas — 2026-11-30".
 
 **Added 2026-11-29, review batch (owner's yes to each item):** dispatchers can edit a call, open or closed (making an open call urgent alerts everyone again); every call has a timeline; repeat callers show their earlier calls; flagged callers show a warning (only to people who can see the caller); calls take car colour and plate; addresses can carry a note; equipment QR labels print from the Equipment page; loans are just Out or Returned, with a Collateral collected check and a Collateral notes box (how and what was collected); My stats, Reports and My history are one Activity page; the test-data warning shows in the header tag, on New call and on My data (banner and footer removed); page intros are shorter. See "Review batch — 2026-11-29".
@@ -2637,3 +2639,32 @@ address, and 34g expects Scan wherever there is a camera.
 ### Asset version
 `20261130-batch21`.
 
+## Empty screens and a safer close — 2026-12-01
+
+Owner's answers to the four open items: "1. I guess let's try it
+2. Quick close on the card should only have the 3 options 3. Ok 4. Ok".
+
+- **Empty screens (16):** Calls (Open and Closed), Equipment, Loans,
+  History, Requests, Saved addresses and Fleet each say what will show
+  there. Staff get a New call button on an empty Calls list; members
+  are told they'll get an alert. An empty Equipment list points an
+  inventory manager to the Add equipment item button above it.
+  Member Home is unchanged.
+- **Card quick close stays at three (second list 2):** Corrected,
+  Not corrected, Cancelled. Nothing changed.
+- **Close sheet (3):** tapping Close shows the three outcomes as a
+  sheet at the bottom over a dimmed page, with a full-width Cancel.
+  It stays until a choice or Cancel: no timeout, no tap-elsewhere
+  dismiss. Undo after a close lasts 20 seconds (`UNDO_MS`).
+- **Exclude in Manage (6):** New call no longer has an "Exclude this
+  address" box. Manage > Saved addresses > Excluded from history
+  suggestions has an Exclude form (suggests saved and call addresses);
+  an empty box is refused. Call records are kept.
+
+### Tests — 392/392
+Section 41 (8 checks) covers the above. 18b now checks that a tap
+elsewhere leaves the sheet up; 18a and 29h use Cancel; 22a–22c check
+the sheet, the 20 s Undo and that the sheet ignores outside taps.
+
+### Asset version
+`20261201-batch22`.

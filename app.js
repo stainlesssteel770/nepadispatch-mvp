@@ -43,6 +43,9 @@ function $(sel) { return document.querySelector(sel); }
 // body is click-through (pointer-events: none in CSS); only buttons
 // inside a toast are tappable.
 var toastTimer = null;
+// Undo after a quick close lasts 20 s (UX review W5, owner's yes
+// 2026-11-30; it was 8 s).
+var UNDO_MS = 20000;
 var toastOutsideHandler = null;
 // Shared teardown for every toast kind: clear the timer and drop the
 // outside-tap dismiss listener (only the choice toast registers one).
@@ -61,14 +64,24 @@ function clearToastState() {
   if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
   if (toastOutsideHandler) { document.removeEventListener("click", toastOutsideHandler, true); toastOutsideHandler = null; }
 }
+function sheetBackdrop(show, host) {
+  var b = $("#sheet-backdrop");
+  if (!show) { if (b) b.remove(); return; }
+  if (!b) { b = document.createElement("div"); b.id = "sheet-backdrop"; b.setAttribute("aria-hidden", "true"); }
+  // Taps on the backdrop do nothing: only a choice or Cancel closes it.
+  b.onclick = function (ev) { ev.stopPropagation(); ev.preventDefault(); };
+  var t = $("#toast");
+  (host || document.body).insertBefore(b, t && t.parentNode === (host || document.body) ? t : null);
+}
 function hideToast() {
   var t = $("#toast");
   clearToastState();
+  sheetBackdrop(false);
   t.hidden = true; t.classList.remove("error", "choices"); t.innerHTML = "";
 }
 function toast(msg, ms, isErr) {
   var t = mountToast();
-  clearToastState();
+  clearToastState(); sheetBackdrop(false);
   t.classList.remove("choices"); t.innerHTML = "";
   // Screen readers hear every toast (UX review A3); errors interrupt.
   t.setAttribute("role", isErr ? "alert" : "status");
@@ -83,7 +96,7 @@ function toastErr(msg) { toast(msg, 8000, true); }
 // itself or the timer does.
 function toastAction(msg, label, fn, ms) {
   var t = mountToast();
-  clearToastState();
+  clearToastState(); sheetBackdrop(false);
   t.classList.remove("choices"); t.innerHTML = "";
   var span = document.createElement("span");
   span.textContent = msg;
@@ -94,13 +107,10 @@ function toastAction(msg, label, fn, ms) {
   t.classList.remove("error"); t.hidden = false;
   toastTimer = setTimeout(function () { t.hidden = true; }, ms || 8000);
 }
-// Choice toast (Correct confirm step, owner decision 2026-11-17):
-// asks the user to pick one of several outcomes. Tapping a choice
-// hides the toast and runs onPick with the choice's value. The ×
-// dismisses with no action, and so does a tap anywhere else — the
-// outside listener is registered a tick after the toast opens, so
-// the tap that opened it cannot dismiss it in the same bubble. The
-// toast also auto-dismisses after ~15s.
+// Choice sheet (Correct confirm step, owner decision 2026-11-17; a
+// bottom sheet since 2026-11-30): asks the user to pick one of
+// several outcomes. Tapping a choice hides it and runs onPick with the
+// choice's value. Cancel dismisses with no action. Nothing else does.
 function toastChoices(msg, choices, onPick, ms) {
   var t = mountToast();
   clearToastState();
@@ -117,19 +127,18 @@ function toastChoices(msg, choices, onPick, ms) {
     row.appendChild(b);
   });
   t.appendChild(row);
+  // A bottom sheet (UX review H4/H16, owner's yes 2026-11-30): it
+  // stays until a choice or Cancel is tapped. No timeout, and a stray
+  // tap on the dimmed page behind it does nothing.
   var x = document.createElement("button");
-  x.type = "button"; x.className = "toast-x"; x.setAttribute("aria-label", "Dismiss without choosing"); x.textContent = "✕";
+  x.type = "button"; x.className = "toast-x toast-cancel"; x.setAttribute("aria-label", "Cancel, leave the call open"); x.textContent = "Cancel";
   x.addEventListener("click", function (ev) { ev.stopPropagation(); hideToast(); });
   t.appendChild(x);
+  t.setAttribute("role", "dialog"); t.setAttribute("aria-label", msg);
+  sheetBackdrop(true, t.parentNode);
   t.hidden = false;
-  toastTimer = setTimeout(hideToast, ms || 15000);
-  setTimeout(function () {
-    toastOutsideHandler = function (ev) {
-      if (ev.target.closest && ev.target.closest("#toast")) return;
-      hideToast();
-    };
-    document.addEventListener("click", toastOutsideHandler, true);
-  }, 0);
+  if (ms) toastTimer = setTimeout(hideToast, ms);
+  var first = row.querySelector("button"); if (first) first.focus();
 }
 // Close chosen from the Correct confirm toast: the same closeCall
 // path as the close dialog (equipment-out still blocks), then the
@@ -141,7 +150,7 @@ function closeFromToast(callId, outcome) {
       var rr = Store.reopenCall(callId);
       if (rr.ok) { render(); toast("Call reopened — it is open again."); }
       else { toastErr(rr.error); render(); }
-    }, 8000);
+    }, UNDO_MS);
   } else showError(r.error);
   render();
 }
@@ -1209,6 +1218,7 @@ var Store = {
     this.state.savedAddresses.splice(i, 1); this.save(); return { ok: true };
   },
   excludeAddress: function (addr) {
+    addr = String(addr || "").trim(); if (!addr) return { ok: false, error: "Type the address to exclude." };
     if (this.state.excludedAddresses.indexOf(addr) === -1) this.state.excludedAddresses.push(addr);
     this.save(); return { ok: true };
   },
@@ -1811,8 +1821,10 @@ function callsResultsHTML() {
       '<button type="button" class="link-btn" data-action="search-clear">Clear search</button></p>';
     if (!n) return h;
   }
-  if (showClosed) h += "<h2>Closed</h2>" + (closed.length ? closed.map(callCard).join("") : '<p class="empty">No closed calls yet.</p>');
-  else h += "<h2>" + (isMember ? "Open" : "Open &amp; drafts") + "</h2>" + (open.length ? open.map(callCard).join("") : '<p class="empty">No open calls.</p>');
+  if (showClosed) h += "<h2>Closed</h2>" + (closed.length ? closed.map(callCard).join("") : emptyBox("No closed calls yet.", "Calls show here once they’re closed."));
+  else h += "<h2>" + (isMember ? "Open" : "Open &amp; drafts") + "</h2>" + (open.length ? open.map(callCard).join("") : (Store.can("create-call")
+    ? emptyBox("No open calls.", "Calls you put out show here.", '<button class="btn" data-action="tab" data-tab="new">New call</button>')
+    : emptyBox("No open calls.", "You’ll get an alert when a call comes in.")));
   return h;
 }
 
@@ -1850,7 +1862,6 @@ function viewNewCall() {
     '<div id="nc-suggest"></div><div id="nc-addr-note">' + addrHints(d.address) + "</div>" +
     '<label for="nc-cross">Cross streets <span class="req-hint">(optional)</span></label><input type="text" id="nc-cross" name="crossStreets" placeholder="e.g. near Main St &amp; 2nd Ave" autocomplete="off" value="' + esc(d.crossStreets || "") + '">' +
     '<label class="check"><input type="checkbox" id="nc-save-addr"' + (d.saveAddress ? " checked" : "") + '> Save this address for next time</label>' +
-    '<label class="check"><input type="checkbox" id="nc-exclude-addr"> Exclude this address from history suggestions</label>' +
     '<label for="nc-vehicle">Vehicle (car type)</label><input type="text" id="nc-vehicle" name="vehicle" placeholder="e.g. Honda Accord" value="' + esc(d.vehicle || "") + '">' +
     '<div class="field-row"><div><label for="nc-color">Colour</label><input type="text" id="nc-color" name="vehicleColor" placeholder="e.g. Silver" autocomplete="off" value="' + esc(d.vehicleColor || "") + '"></div>' +
     '<div><label for="nc-plate">Plate</label><input type="text" id="nc-plate" name="plate" placeholder="e.g. ABC-1234" autocomplete="off" autocapitalize="characters" value="' + esc(d.plate || "") + '"></div></div>' +
@@ -2404,6 +2415,12 @@ function smsHref(tel, c) {
   var body = etaTextFor(c);
   return "sms:" + tel + (body ? "?&body=" + encodeURIComponent(body) : "");
 }
+// Empty screens (UX review item 16, owner's "let's try it" 2026-11-30):
+// say what's missing, where it will come from, and the next step when
+// there is one.
+function emptyBox(text, hint, btn) {
+  return '<div class="empty"><span>' + text + "</span>" + (hint ? '<span class="empty-hint">' + hint + "</span>" : "") + (btn || "") + "</div>";
+}
 // "Silver Honda Accord · plate ABC-1234"
 function vehicleText(c) {
   var v = [c.vehicleColor, c.vehicle].filter(Boolean).join(" ");
@@ -2474,7 +2491,9 @@ function equipListHTML() {
       (canReturn ? '<button class="btn small" data-action="return-equipment" data-item="' + e.id + '">Mark returned</button>' : "") +
       (canManage ? '<button class="btn small secondary" data-action="equip-edit" data-item="' + e.id + '">Edit</button>' : "") +
       "</article>";
-  }).join("") || '<p class="empty">' + (words.length ? "No item matches “" + esc(q) + "”." : "No equipment yet — add some.") + "</p>");
+  }).join("") || (words.length ? '<p class="empty">No item matches “' + esc(q) + "”.</p>" : (Store.can("manage-inventory")
+    ? emptyBox("No equipment yet.", "Tap Add equipment item above for each item your team takes out on calls.")
+    : emptyBox("No equipment yet.", "An inventory manager adds the items."))));
 }
 function equipLoansHTML() {
   // Loans (2026-11-29, owner's yes): Out or Returned, and whether the
@@ -2503,7 +2522,7 @@ function equipLoansHTML() {
         '<button class="btn small secondary" data-action="loan-due" data-id="' + l.id + '">' + (l.dueDate ? "Change due date" : "Set due date") + "</button></div>" : (notesBtn ? '<div class="btn-row">' + notesBtn + "</div>" : "")) +
       "</article>";
   };
-  h += out.length ? out.map(card).join("") : '<p class="empty">No items out on loan.</p>';
+  h += out.length ? out.map(card).join("") : emptyBox("No items out on loan.", "Lend an item from a call’s sheet, under Equipment on this call.");
   if (back.length) h += '<h3 class="eq-h">Returned</h3>' + back.slice(0, 10).map(card).join("");
   return h;
 }
@@ -2548,7 +2567,7 @@ function viewActivity() {
   }
   var mine = Store.state.calls.filter(function (c) { return c.status === "closed" && Store.isResponding(c, me.id); });
   h += '<h2>My past calls</h2><div class="home-compact past-calls">' + (mine.length ? mine.map(function (c) { return homeRow(c, outcomeLabel(c.outcome), ""); }).join("")
-    : '<p class="empty">No closed calls you responded to yet.</p>') + "</div>";
+    : emptyBox("No closed calls you responded to yet.", "Calls you respond to show here once they close.")) + "</div>";
   if (Store.can("reports")) {
     var closed = Store.state.calls.filter(function (c) { return c.status === "closed"; });
     h += '<h2>Calls report</h2><button class="btn" data-action="export-csv">Download CSV</button>' +
@@ -2586,7 +2605,7 @@ function viewRequests() {
       '<label for="dur-' + r.id + '">Grant duration</label><select id="dur-' + r.id + '">' + DURATIONS.map(function (m) { return '<option value="' + m + '">' + DURATION_LABELS[m] + "</option>"; }).join("") + "</select>" +
       '<div class="btn-row"><button class="btn" data-action="approve-request" data-id="' + r.id + '">Approve</button>' +
       '<button class="btn danger" data-action="deny-request" data-id="' + r.id + '">Deny</button></div></article>';
-  }).join("") : '<p class="empty">No pending requests.</p>');
+  }).join("") : emptyBox("No pending requests.", "When a member asks for a caller’s details, it shows here to approve."));
   h += "<h2>Decided (log)</h2>" + (done.length ? '<div class="table-scroll"><table class="stack-narrow"><thead><tr><th>Who</th><th>Call</th><th>Fields</th><th>Status</th><th>Duration</th><th>Approved by</th><th>Expires</th></tr></thead><tbody>' +
     done.map(function (r) { var c = Store.call(r.callId); return "<tr><td data-label=\"Who\">" + userName(r.requesterId) + "</td><td data-label=\"Call\">" + esc(c ? c.incident : r.callId) + "</td><td data-label=\"Fields\">" + esc(r.fields.join(", ")) + "</td><td data-label=\"Status\">" + esc(r.status) + "</td><td data-label=\"Duration\">" + (r.durationMinutes ? (DURATION_LABELS[r.durationMinutes] || r.durationMinutes + " min") : "—") + "</td><td data-label=\"Approved by\">" + (r.approvedBy ? userName(r.approvedBy) : "—") + "</td><td data-label=\"Expires\">" + (r.expiresAt ? fmtDT(r.expiresAt) : "—") + "</td></tr>"; }).join("") + "</tbody></table></div>" : '<p class="empty">Nothing yet.</p>');
   h += '<h2>Activity log</h2><ul class="log">' + Store.state.activityLog.slice(0, 30).map(function (a) { return '<li><span class="log-at">' + fmtDT(a.at) + "</span> " + esc(a.text) + "</li>"; }).join("") + "</ul>";
@@ -2621,8 +2640,13 @@ function viewManage() {
           ' <button class="btn small secondary" data-action="address-note" data-addr="' + esc(a) + '">' + (an ? "Edit note" : "Add note") + "</button>" +
           ' <button class="btn small danger" data-action="address-delete" data-addr="' + esc(a) + '">Delete</button>' +
           ' <button class="btn small secondary" data-action="exclude-address" data-addr="' + esc(a) + '">Exclude from history suggestions</button></div>';
-      }).join("") || '<p class="empty">No saved addresses yet.</p>';
+      }).join("") || emptyBox("No saved addresses yet.", "Add one above, or tick Save this address on New call.");
+    // Excluding any address lives here, not on New call (owner's yes
+    // 2026-11-30, UX review C3).
     h += "<h3>Excluded from history suggestions</h3><p class=\"muted\">Calls here stay on record but are never suggested.</p>" +
+      '<form id="address-exclude-form"><label for="addr-exclude">Exclude an address</label><input type="text" id="addr-exclude" name="address" list="addr-ex-list" autocomplete="off">' +
+      '<datalist id="addr-ex-list">' + s.savedAddresses.concat(Store.state.calls.map(function (c) { return c.address; })).filter(function (a, i, arr) { return a && arr.indexOf(a) === i && s.excludedAddresses.indexOf(a) === -1; }).map(function (a) { return '<option value="' + esc(a) + '">'; }).join("") + "</datalist>" +
+      '<div><button class="btn secondary" type="submit">Exclude</button></div></form>' +
       (s.excludedAddresses.length ? s.excludedAddresses.map(function (a) {
         return '<div class="card light row"><span class="row-text">' + esc(a) + '</span> <button class="btn small secondary" data-action="unexclude-address" data-addr="' + esc(a) + '">Remove exclusion</button></div>';
       }).join("") : '<p class="empty">None excluded.</p>');
@@ -2633,7 +2657,7 @@ function viewManage() {
         return '<div class="card light row"><span class="row-text">' + esc(v.name) + ' <span class="badge' + (v.active ? " eq-ok" : "") + '">' + (v.active ? "active" : "inactive") + "</span></span>" +
           ' <button class="btn small secondary" data-action="fleet-edit" data-id="' + v.id + '">Rename</button>' +
           ' <button class="btn small secondary" data-action="fleet-toggle" data-id="' + v.id + '">' + (v.active ? "Deactivate" : "Reactivate") + "</button></div>";
-      }).join("") || '<p class="empty">No vehicles yet.</p>';
+      }).join("") || emptyBox("No vehicles yet.", "Add one above.");
   }
   if (!Store.can("manage-members") && !Store.can("manage-natures") && !Store.can("manage-addresses") && !Store.can("manage-fleet")) {
     h += "<p>You don’t manage any of these. Inventory management lives on the Equipment tab.</p>";
@@ -3053,8 +3077,6 @@ document.addEventListener("submit", function (e) {
       mapsLink: (fd.get("mapsLink") || "").trim(), alertKind: fd.get("alertKind") || "normal",
       saveAddress: !!$("#nc-save-addr") && $("#nc-save-addr").checked
     };
-    var exEl = $("#nc-exclude-addr");
-    if (exEl && exEl.checked && data.address) Store.excludeAddress(data.address);
     // Validation errors show inline in the form (this form lives on
     // the main page, not in a dialog) and name exactly the fields
     // that are missing — never the combined "nature, address and
@@ -3130,6 +3152,7 @@ document.addEventListener("submit", function (e) {
     return;
   }
   if (f.id === "nature-add-form") { r = Store.addNature(fd.get("name")); if (r.ok) { toast("Nature added."); render(); } else toastErr(r.error); return; }
+  if (f.id === "address-exclude-form") { r = Store.excludeAddress(fd.get("address")); if (r.ok) { toast("Address excluded from history suggestions (records kept)."); render(); } else toastErr(r.error); return; }
   if (f.id === "address-add-form") { r = Store.addAddress(fd.get("address")); if (r.ok) { toast("Address saved."); render(); } else toastErr(r.error); return; }
   if (f.id === "fleet-add-form") { r = Store.addVehicle(fd.get("name")); if (r.ok) { toast("Vehicle added."); render(); } else toastErr(r.error); return; }
   if (f.id === "import-form") {

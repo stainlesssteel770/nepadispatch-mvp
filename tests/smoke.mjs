@@ -1175,7 +1175,7 @@ await setRole("u-disp");
 await page.evaluate(() => window.scrollTo(0, 0)); await sleep(100);
 await goTab("calls");
 
-// (18a) Close tap shows the 3-choice toast; × dismisses it, call stays open.
+// (18a) Close tap shows the 3-choice sheet; Cancel dismisses it, call stays open.
 await page.evaluate(() => {
   const cards = [...document.querySelectorAll(".card")];
   cards.find((c) => c.innerText.includes("INC-1043")).querySelector('[data-action="correct-call"]').click();
@@ -1185,13 +1185,14 @@ let toastInfo = await page.evaluate(() => {
   const tEl = document.querySelector("#toast");
   return { hidden: tEl.hidden, choices: [...tEl.querySelectorAll(".toast-choice")].map((b) => b.innerText), hasX: !!tEl.querySelector(".toast-x"), stillOpen: DispatchStore.call("c2").status === "open" };
 });
-check("18a: Close tap shows Corrected / Not corrected / Cancelled + ×, call stays open", !toastInfo.hidden && toastInfo.choices.join("|") === "Corrected|Not corrected|Cancelled" && toastInfo.hasX && toastInfo.stillOpen, JSON.stringify(toastInfo));
+check("18a: Close tap shows Corrected / Not corrected / Cancelled + Cancel, call stays open", !toastInfo.hidden && toastInfo.choices.join("|") === "Corrected|Not corrected|Cancelled" && toastInfo.hasX && toastInfo.stillOpen, JSON.stringify(toastInfo));
 await page.evaluate(() => { document.querySelector("#toast .toast-x").click(); });
 await sleep(300);
 toastInfo = await page.evaluate(() => ({ hidden: document.querySelector("#toast").hidden, stillOpen: DispatchStore.call("c2").status === "open" }));
-check("18a: × dismisses the confirm toast without closing the call", toastInfo.hidden && toastInfo.stillOpen, JSON.stringify(toastInfo));
+check("18a: Cancel dismisses the choice sheet without closing the call", toastInfo.hidden && toastInfo.stillOpen, JSON.stringify(toastInfo));
 
-// (18b) A tap elsewhere also dismisses the confirm toast, call stays open.
+// (18b) Since 2026-12-01 (owner's answer 3) a tap elsewhere no longer
+// dismisses the choice sheet: it stays until a choice or Cancel.
 await page.evaluate(() => {
   const cards = [...document.querySelectorAll(".card")];
   cards.find((c) => c.innerText.includes("INC-1043")).querySelector('[data-action="correct-call"]').click();
@@ -1200,7 +1201,9 @@ await sleep(400);
 await page.evaluate(() => { document.querySelector("h1").click(); });
 await sleep(300);
 toastInfo = await page.evaluate(() => ({ hidden: document.querySelector("#toast").hidden, stillOpen: DispatchStore.call("c2").status === "open" }));
-check("18b: tap elsewhere dismisses the confirm toast without closing the call", toastInfo.hidden && toastInfo.stillOpen, JSON.stringify(toastInfo));
+check("18b: tap elsewhere leaves the choice sheet up and the call open", !toastInfo.hidden && toastInfo.stillOpen, JSON.stringify(toastInfo));
+await page.evaluate(() => { document.querySelector("#toast .toast-cancel").click(); });
+await sleep(300);
 
 // (18c) Each choice closes with its own outcome; Undo still follows.
 await page.evaluate(() => {
@@ -1708,8 +1711,8 @@ const swOk = await page.evaluate(async () => {
   const keys = await cache.keys();
   return { supported: true, active: !!reg.active, caches: names, entries: keys.map((k) => { const u = new URL(k.url); return (u.pathname.split("/").pop() || "root") + u.search; }) };
 });
-check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261130-batch21"), JSON.stringify(swOk));
-check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261130-batch21", "app.js?v=20261130-batch21", "seed.js?v=20261130-batch21", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
+check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261201-batch22"), JSON.stringify(swOk));
+check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261201-batch22", "app.js?v=20261201-batch22", "seed.js?v=20261201-batch22", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
 await page.setOfflineMode(true);
 await page.reload({ waitUntil: "domcontentloaded" });
 await sleep(600);
@@ -1979,10 +1982,19 @@ const choiceBtns = await page.evaluate(() => {
   const tEl = document.querySelector("#toast");
   return [...tEl.querySelectorAll(".toast-choice")].map((b) => { const r = b.getBoundingClientRect(); return { label: b.innerText, h: Math.round(r.height), inView: r.top >= 0 && r.bottom <= 844 }; });
 });
-const choiceOverlap = await toastOverlap();
-check("22a: choice toast up — no visible card action bar under it, 3 outcome buttons visible ≥44px", choiceOverlap.shown && choiceOverlap.bad.length === 0 && choiceBtns.length === 3 && choiceBtns.every((b) => b.h >= 44 && b.inView), JSON.stringify({ toast: choiceOverlap.rect, bad: choiceOverlap.bad, choiceBtns }));
+// Since 2026-11-30 the choice is a bottom sheet over a dimmed backdrop:
+// the card bars behind it are covered on purpose, so a stray tap can't
+// reach them (or close the sheet).
+const choiceSheet = await page.evaluate(() => {
+  const tEl = document.querySelector("#toast"), bd = document.querySelector("#sheet-backdrop");
+  const seg = document.querySelector(".card .bar-seg"); const r = seg.getBoundingClientRect();
+  const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+  return { shown: !tEl.hidden, backdrop: !!bd, covered: hit === bd || (tEl.contains(hit)), cancel: (tEl.querySelector(".toast-cancel") || {}).innerText };
+});
+check("22a: close choice is a bottom sheet over a backdrop, 3 outcome buttons visible ≥44px, plus Cancel", choiceSheet.shown && choiceSheet.backdrop && choiceSheet.covered && choiceSheet.cancel === "Cancel" && choiceBtns.length === 3 && choiceBtns.every((b) => b.h >= 44 && b.inView), JSON.stringify({ choiceSheet, choiceBtns }));
 // (b) Undo toast up: same — no visible action bar under it; Undo
-// button visible; toast still there at ~6 s and gone by ~10 s.
+// button visible; toast still there at ~15 s and gone by ~22 s (20 s
+// window since 2026-11-30, UX review W5).
 await page.evaluate(() => { [...document.querySelectorAll("#toast .toast-choice")].find((b) => b.innerText === "Corrected").click(); });
 await sleep(400);
 const undoOverlap = await toastOverlap();
@@ -1999,21 +2011,37 @@ await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight)); await
 const undoOverlapBottom = await toastOverlap();
 check("22b: Undo toast up, scrolled to bottom — no visible card action bar under it", undoOverlapBottom.shown && undoOverlapBottom.bad.length === 0, JSON.stringify({ toast: undoOverlapBottom.rect, bad: undoOverlapBottom.bad }));
 await page.evaluate(() => window.scrollTo(0, 0)); await sleep(200);
-await sleep(5500);
+await sleep(14500);
 const undoStillThere = await page.evaluate(() => !document.querySelector("#toast").hidden && !!document.querySelector("#toast .toast-undo"));
-await sleep(4500);
+await sleep(7000);
 const undoGone = await page.evaluate(() => document.querySelector("#toast").hidden);
-check("22b: Undo toast still visible at ~6 s and gone by ~10 s (window ~8 s)", undoStillThere && undoGone, JSON.stringify({ stillThere: undoStillThere, gone: undoGone }));
-// (c) a real tap elsewhere dismisses the choice toast, call stays open.
-await page.evaluate(() => {
-  const cards = [...document.querySelectorAll(".card")];
-  cards.find((c) => c.innerText.includes("INC-1042")).querySelector('[data-action="correct-call"]').click();
+check("22b: Undo toast still visible at ~15 s and gone by ~22 s (window 20 s)", undoStillThere && undoGone, JSON.stringify({ stillThere: undoStillThere, gone: undoGone }));
+// (c) a real tap elsewhere no longer dismisses the choice sheet (owner's
+// yes 2026-11-30); Cancel does, and the call stays open.
+// (Fresh seed: 22b just closed INC-1043, and INC-1042 has equipment
+// out, which opens a dialog first.)
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+await setRole("u-disp");
+await page.evaluate(() => window.scrollTo(0, 0)); await sleep(100);
+await goTab("calls");
+const sheetCallId = await rawEvaluate(() => {
+  const cards = [...document.querySelectorAll(".card")].filter((x) => x.querySelector('[data-action="correct-call"]'));
+  for (const c of cards) {
+    const call = DispatchStore.state.calls.find((k) => k.status === "open" && c.innerText.includes(k.incident));
+    if (call && !call.equipmentOut.length) { c.querySelector('[data-action="correct-call"]').click(); return call.id; }
+  }
+  return null;
 });
 await sleep(400);
 await page.mouse.click(200, 33); // header brand — outside the toast, no handler of its own
 await sleep(300);
-const afterOutside = await page.evaluate(() => ({ hidden: document.querySelector("#toast").hidden, stillOpen: DispatchStore.call("c1").status === "open" }));
-check("22c: real tap elsewhere dismisses the choice toast, call stays open", afterOutside.hidden && afterOutside.stillOpen, JSON.stringify(afterOutside));
+const afterOutside = await rawEvaluate((id) => ({ hidden: document.querySelector("#toast").hidden, stillOpen: !!id && DispatchStore.call(id).status === "open" }), sheetCallId);
+await sleep(16000);
+const afterWait = await page.evaluate(() => !document.querySelector("#toast").hidden);
+await page.evaluate(() => { const b = document.querySelector("#toast .toast-cancel"); if (b) b.click(); }); await sleep(250);
+const afterCancel = await rawEvaluate((id) => ({ hidden: document.querySelector("#toast").hidden, backdrop: !!document.querySelector("#sheet-backdrop"), stillOpen: !!id && DispatchStore.call(id).status === "open" }), sheetCallId);
+check("22c: a tap elsewhere and a 16 s wait leave the close sheet up; Cancel closes it and the call stays open", !afterOutside.hidden && afterOutside.stillOpen && afterWait && afterCancel.hidden && !afterCancel.backdrop && afterCancel.stillOpen, JSON.stringify({ sheetCallId, afterOutside, afterWait, afterCancel }));
 // (d) T5 re-run: respond, close as Corrected, Undo restores the
 // responder, close again. Baseline ~3 min, ~6 taps, 0 errors.
 await page.evaluate(() => { DispatchStore.resetToSeed(); });
@@ -2640,8 +2668,8 @@ check("29c: detail dialog has a ✕ of at least 48x48 and the title text stays c
 if (fix7DlgX) { await page.click("#dlg .dlg-x"); } else { await page.click('[data-action="close-dialog"]'); }
 await sleep(300);
 check("29c: tapping the dialog ✕ closes the detail (T12 tap 2)", await page.evaluate(() => !document.querySelector("#dlg").open));
-// 29h: choice-toast ✕ stays above the 24px WCAG floor (unchanged by
-// this fix — measured, not resized). Tap Close on the open card, read
+// 29h: the choice sheet's dismiss button (a full-width Cancel since
+// 2026-12-01) stays above the 24px WCAG floor. Tap Close on the open card, read
 // the toast ✕, dismiss via it; the call must stay open.
 // (A call with nothing out: since 2026-11-30 a call with equipment
 // out opens a dialog first instead of the choice toast.)
@@ -2653,10 +2681,10 @@ const fix7Inc = await page.evaluate(() => {
 });
 await sleep(300);
 const fix7ToastX = await rectOf(".toast-x");
-check("29h: choice-toast ✕ is at least 24px in both dimensions (unchanged, documented)", !!fix7ToastX && fix7ToastX.w >= 24 && fix7ToastX.h >= 24, JSON.stringify(fix7ToastX));
+check("29h: choice sheet Cancel is at least 24px in both dimensions", !!fix7ToastX && fix7ToastX.w >= 24 && fix7ToastX.h >= 24, JSON.stringify(fix7ToastX));
 await page.click(".toast-x"); await sleep(300);
 const fix7AfterToastX = await page.evaluate((inc) => ({ toastHidden: document.querySelector("#toast").hidden, stillOpen: DispatchStore.state.calls.find((k) => k.incident === inc).status === "open" }), fix7Inc);
-check("29h: dismissing the choice toast via its ✕ leaves the call open", fix7AfterToastX.toastHidden && fix7AfterToastX.stillOpen, JSON.stringify(fix7AfterToastX));
+check("29h: dismissing the choice sheet via Cancel leaves the call open", fix7AfterToastX.toastHidden && fix7AfterToastX.stillOpen, JSON.stringify(fix7AfterToastX));
 // 29g: primary actions do not regress — card bar segments >=48px tall,
 // ETA input and tab buttons keep their current >=44px height.
 const fix7Primary = await page.evaluate(() => {
@@ -3522,6 +3550,51 @@ const p40m = await page.evaluate(async () => {
 });
 check("40m: the bundled QR reader (for iPhone) reads the app's own printed labels", p40m.type === "function" && p40m.data && p40m.data === p40m.tag, JSON.stringify(p40m));
 await page.evaluate(() => { DispatchStore.resetToSeed(); });
+
+// ---------------------------------------------------------------
+// 41. Owner's answers 2026-12-01: empty screens say what fills them
+// (answer 16), the close choice is a bottom sheet with Cancel (22/18b),
+// Undo lasts 20 s (22b), and "Exclude this address" lives in Manage.
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+await setRole("u-coord");
+// (a) New call no longer has the exclude box
+await goTab("new");
+const p41a = await page.evaluate(() => !!document.querySelector("#nc-exclude-addr") || /Exclude this address/.test(document.querySelector("main").innerText));
+check("41a: New call has no Exclude this address box", p41a === false);
+// (b) Manage: exclude by typing; an empty box is refused
+await goTab("manage");
+const p41b0 = await page.evaluate(() => ({ form: !!document.querySelector("#address-exclude-form"), opts: document.querySelectorAll("#addr-ex-list option").length, before: DispatchStore.state.excludedAddresses.length }));
+await page.evaluate(() => { document.querySelector("#addr-exclude").value = "   "; document.querySelector("#address-exclude-form").requestSubmit(); }); await sleep(300);
+const p41b1 = await page.evaluate(() => ({ toast: document.querySelector("#toast").innerText, n: DispatchStore.state.excludedAddresses.length }));
+const exAddr = await page.evaluate(() => DispatchStore.state.calls[0].address);
+await page.evaluate((a) => { document.querySelector("#addr-exclude").value = a; document.querySelector("#address-exclude-form").requestSubmit(); }, exAddr); await sleep(300);
+const p41b2 = await page.evaluate((a) => ({ has: DispatchStore.state.excludedAddresses.indexOf(a) !== -1, listed: document.querySelector("main").innerText.includes("Remove exclusion"), stillCall: DispatchStore.state.calls.some((c) => c.address === a) }), exAddr);
+check("41b: Manage has an Exclude form with address suggestions; an empty box is refused", p41b0.form && p41b0.opts > 0 && /Type the address to exclude/.test(p41b1.toast) && p41b1.n === p41b0.before, JSON.stringify({ p41b0, p41b1 }));
+check("41b: excluding from Manage adds it to the list and keeps the call records", p41b2.has && p41b2.listed && p41b2.stillCall, JSON.stringify(p41b2));
+// (c) empty screens: clear all data, then look at each list
+await page.evaluate(() => { DispatchStore.clearMyData(); });
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+await setRole("u-coord");
+await goTab("calls");
+const p41c = await page.evaluate(() => { const e = document.querySelector("main .empty"); return e ? { text: e.innerText, newBtn: !!e.querySelector('[data-action="tab"][data-tab="new"]') } : null; });
+check("41c: an empty Calls list says what fills it and offers New call to staff", !!p41c && /No open calls/.test(p41c.text) && /Calls you put out show here/.test(p41c.text) && p41c.newBtn, JSON.stringify(p41c));
+await page.evaluate(() => { const b = document.querySelector(".calls-switch"); if (b) b.click(); }); await sleep(250);
+const p41c2 = await page.evaluate(() => (document.querySelector("main .empty") || {}).innerText || "");
+check("41c: an empty Closed list says calls show once closed", /once they’re closed/.test(p41c2), p41c2);
+await page.evaluate(() => { const b = document.querySelector(".calls-switch"); if (b) b.click(); }); await sleep(150);
+await goTab("equipment");
+const p41d = await page.evaluate(() => { const e = document.querySelector("main .empty"); return e ? { text: e.innerText, addButtons: document.querySelectorAll('main [data-action="equip-add"]').length } : null; });
+check("41d: an empty Equipment list points an inventory manager to the one Add equipment item button", !!p41d && /Add equipment item above/.test(p41d.text) && p41d.addButtons === 1, JSON.stringify(p41d));
+await goTab("requests");
+const p41e = await page.evaluate(() => (document.querySelector("main .empty") || {}).innerText || "");
+check("41e: an empty Requests list explains what shows there", /No pending requests/.test(p41e) && /asks for a caller’s details/.test(p41e), p41e);
+await setRole("u-m1");
+await goTab("calls");
+const p41f = await page.evaluate(() => { const e = document.querySelector("main .empty"); return e ? { text: e.innerText, newBtn: !!e.querySelector('[data-tab="new"]') } : null; });
+check("41f: a member's empty Calls list mentions the alert and offers no New call", !!p41f && /alert when a call comes in/.test(p41f.text) && !p41f.newBtn, JSON.stringify(p41f));
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 
 check("no page errors", errors.length === 0, errors.join(" | ").slice(0, 300));
 
