@@ -44,7 +44,7 @@ Fix 7 — secondary control sizes (UI/UX test v2, Finding 8, sev 2; owner-approv
 
 Fix 8 — footer spacing (UI/UX test v2, Finding 9, sev 1; owner-approved 2026-11-23, Batch C): the last call card now sits 52px above the footer (was 28px) at every width — the Calls list gets a deeper main bottom pad, compensated by dropping the footer's bottom margin on Calls only so the document height and max-scroll geometry are unchanged. Footer text, card layout and bottom nav unchanged. PUSHED 2026-11-23 (commit 03302f8f) and live-verified; `?v=20261123-fix8`, 276/276 smoke checks. See "Fix 8 — footer spacing — 2026-11-23" below.
 
-Lend flow rework (owner-directed 2026-12-05): the call detail no longer lists in-stock items — equipment goes on a call by typing the item's new numeric `code` (seed 101–106, backfilled/auto-assigned) and tapping Add (checkout) or Lend; Scan QR is a visible prototype placeholder that does not scan. Lend parks the item as a pending lent item (`call.lentPending`); its "Lent agreement — <name>" button opens the agreement pop-up in the same single dialog (the old inline lend-out form, item fixed), and completing it creates the loan; the button then reads "(agreed)" and its pop-up shows the agreement details. Closing a call drops pending lent entries; reopening does not restore them. PUSHED 2026-12-05 and live-verified; `?v=20261205-lend`, 294/294 smoke checks. See "Lend flow rework — 2026-12-05" below.
+Lend flow rework (owner-directed 2026-12-05): the call detail no longer lists in-stock items — equipment goes on a call by typing the item's new numeric `code` (seed 101–106, backfilled/auto-assigned) and tapping Add (checkout) or Lend; Scan QR is a visible prototype placeholder that does not scan. Lend parks the item as a pending lent item (`call.lentPending`); its "Lent agreement — <name>" button opens the agreement pop-up in the same single dialog (the old inline lend-out form, item fixed), and completing it creates the loan; the button then reads "(agreed)" and its pop-up shows the agreement details. Closing a call drops pending lent entries; reopening does not restore them. PUSHED 2026-12-05 (commit 925d846b) and live-verified; `?v=20261205-lend`, 294/294 smoke checks. See "Lend flow rework — 2026-12-05" below.
 
 ## Architecture
 
@@ -2169,4 +2169,4 @@ rest.
 
 `index.html` asset version bumped `?v=20261123-fix8` →
 `?v=20261205-lend` (styles.css, seed.js, app.js, and the SW cache
-name matches). PUSHED 2026-12-05 and live-verified — live app.js, styles.css, manifest and sw.js byte-match local (md5).
+name matches). PUSHED 2026-12-05 (commit 925d846b) and live-verified — live app.js, styles.css, manifest and sw.js byte-match local (md5).
