@@ -2,6 +2,17 @@
 
 ## Status
 
+RESTORE NOTE (2026-12-05): on 2026-12-05 two pushes from a different
+session (lend rework 925d846b, polish port de401701) were built on a
+stale Nov 23 local tree and overwrote main's merged work from Nov 26 –
+Dec 1 (PR #1 polish merge + PR #2 redesign/new-look merge b8ead5ef).
+Main was restored the same day to the exact b8ead5ef tree (restore
+commit dfbbf272, live byte-verified, `?v=20261201-batch22`, 392/392
+smoke checks). The Dec 5 lend work remains in git history at
+925d846b/de401701 if any of it is still wanted on top of this tree.
+RULE: before any push, fetch the remote main tree and diff — a local
+tree is not evidence of what main holds.
+
 Built 2026-11-17 as a static GitHub Pages prototype (Stage 0 + core
 call lifecycle) in `~/workspace/dispatch-mvp/`. Pushed to
 stainlesssteel770/nepadispatch-mvp (commit a63d3850) and live at
