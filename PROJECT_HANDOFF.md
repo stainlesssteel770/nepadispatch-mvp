@@ -46,6 +46,8 @@ Fix 8 — footer spacing (UI/UX test v2, Finding 9, sev 1; owner-approved 2026-1
 
 Lend flow rework (owner-directed 2026-12-05): the call detail no longer lists in-stock items — equipment goes on a call by typing the item's new numeric `code` (seed 101–106, backfilled/auto-assigned) and tapping Add (checkout) or Lend; Scan QR is a visible prototype placeholder that does not scan. Lend parks the item as a pending lent item (`call.lentPending`); its "Lent agreement — <name>" button opens the agreement pop-up in the same single dialog (the old inline lend-out form, item fixed), and completing it creates the loan; the button then reads "(agreed)" and its pop-up shows the agreement details. Closing a call drops pending lent entries; reopening does not restore them. PUSHED 2026-12-05 (commit 925d846b) and live-verified; `?v=20261205-lend`, 294/294 smoke checks. See "Lend flow rework — 2026-12-05" below.
 
+Polish port (owner-approved 2026-12-05): the `polish/review-and-redesign` branch's look (rounded dark header with avatar + unit chip, outlined prototype pill, floating rounded tab bar, card dates "Nov 17 · 2:20 PM", softer page background) plus its two features — Calls search and on-scene status — ported onto main, together with the branch's review fixes (in-app confirm/rename sheets replacing every native confirm/prompt, toasts riding inside the open dialog, card chevron as a real labelled button, Home stats strip, grouped call detail and New call form, ETA quick chips). The lend rework above is KEPT — the branch predated it, so its old in-stock list + inline loan form were NOT brought back. PUSHED 2026-12-05 and live-verified; `?v=20261205-polish`, 310/310 smoke checks, Calls + Home screenshots byte-identical to the branch's own rendering. See "Polish port — 2026-12-05" below.
+
 ## Architecture
 
 Plain HTML/CSS/JS, no build step, no framework, no network calls.
@@ -202,6 +204,8 @@ localStorage, with “Reset to fake seed data”, “Clear all my data”
 **Added 2026-11-23 (owner answers to the UI/UX test v2 open questions):** Q1-A — reopening a call restores the backup request too; close-clears-backup is a BUG, not intended (reopen is settled to restore state as it was). To be fixed as its own item (Batch A). Q2-B — the checkmark button label changes from "Correct" to "Close" (checkmark kept); the confirm toast still asks the outcome (Corrected / Not corrected / Cancelled). To be fixed as its own item (Batch A). Q3 — the builder's 390px browser measurements are enough; no real-phone re-check of the Decided log / first-card top / Home height is needed before calling the fixes done.
 
 **Added 2026-12-05 (owner-directed — lend flow rework):** the call detail does NOT list in-stock items. Equipment goes on a call from a code box: type the item's code (items carry a numeric `code` — seed 101–106; stored items without one are backfilled on load/import, and `Store.addEquipment` auto-assigns the next free code) and tap **Add** (checkout, existing rules) or **Lend**. A "Scan QR" button sits with them as a PROTOTYPE placeholder — visible, tapping it only explains it is not working yet; no camera. Lend parks the item on the call as a PENDING lent item (`call.lentPending[]`; item stays in stock, no loan exists yet). Under the Add/Lend buttons, one "Lent agreement — <item name>" button per pending item (and per active loan from this call, labelled "(agreed)") opens the agreement pop-up in the same single dialog: for a pending item it holds the lend-out-a-tool form (item fixed, borrower + loan-agreed checkbox) — completing it creates the loan via `Store.createLoan` (which clears the pending entry); for an agreed loan it shows the agreement details read-only (loan steps stay on the Equipment page). A pending item can be removed from the call from its pop-up. Closing a call DROPS any pending lent entries (no loan was ever created for them); reopening does NOT restore them. The Equipment page item cards and the equipment edit form show the item's code so a user can learn it.
+
+**Added 2026-12-05 (owner-approved — polish port):** the visual redesign from the `polish/review-and-redesign` branch is the app's look (rounded dark header with avatar + unit chip, outlined prototype pill under the title, floating rounded bottom tab bar, card dates as "Nov 17 · 2:20 PM", softer page background). Two branch features are now decided behaviour: (1) **Calls search** — one sticky search box on the Calls tab matching incident, address, town, nature, vehicle, notes, status/outcome, responder names + unit codes; caller name/number are searchable ONLY by users who can already see them (search never reveals a hidden caller); match count is announced with a Clear search control. (2) **On-scene status** — a responder marks "I'm on scene" on the call sheet (undo: "Not on scene yet"); a dispatcher/coordinator can mark or undo any responder; changes are logged. While on scene, the responder pill reads "PA-05 · On scene" (✓ prefix) INSTEAD of the ETA — arrival replaces the estimate on the pill; the ETA record itself is untouched and ETA stays non-editable (settled). The branch's review fixes ride along: in-app confirm/rename sheets replace ALL native confirm()/prompt() (the reviewer doc's "native dialogs — known, deferred" item is CLOSED), toasts render inside an open dialog instead of behind it, and the Equipment page "Mark returned" shows only to members who can act on the item (dispatcher/coordinator, inventory manager, the member who checked it out, or a responder on that call). The lend rework above is unchanged and outranks the branch where they conflicted.
 
 ## What was built
 
@@ -2170,3 +2174,121 @@ rest.
 `index.html` asset version bumped `?v=20261123-fix8` →
 `?v=20261205-lend` (styles.css, seed.js, app.js, and the SW cache
 name matches). PUSHED 2026-12-05 (commit 925d846b) and live-verified — live app.js, styles.css, manifest and sw.js byte-match local (md5).
+
+## Polish port — 2026-12-05
+
+Owner-approved 2026-12-05 ("Port the look AND the branch's search +
+on-scene features"): the `polish/review-and-redesign` branch (another
+session's 2026-11-25 redesign, head 7cc136b4) was ported onto main —
+NOT merged wholesale, because the branch forked before the lend
+rework and its call detail still had the old in-stock list + inline
+loan form. Those were not brought back; the lend code box, Lent
+agreement pop-ups and `lentPending` are main's, wrapped in the new
+detail sections.
+
+### Ported
+
+- **The look**: branch `styles.css` wholesale (plus main's
+  `.equip-code-actions` rule re-added) — rounded dark header with
+  avatar + unit chip (`.who`), outlined prototype pill under the
+  title, floating rounded bottom tab bar, softer page background,
+  `whenText()` card dates ("2:20 PM" today, "Nov 17 · 2:20 PM"
+  otherwise). Menu entries gained icons; the menu head reads
+  "Dispatch MVP".
+- **Calls search**: sticky box on the Calls tab; typing re-renders
+  only `#calls-results` so the box keeps focus. Matches incident,
+  address, town, nature, vehicle, notes, status/outcome, responder
+  names + unit codes; all words must match. Caller name/number enter
+  the search text ONLY when `Store.canSeeCaller` allows (settled
+  privacy rule — a member who cannot see a caller gets no match on
+  their name). Match count announced (`role="status"`) with a Clear
+  search control.
+- **On scene**: `Store.setOnScene(callId, userId, on)` — a responder
+  marks themselves; dispatcher/coordinator (can "assign") can mark or
+  undo anyone; Store rejects anyone else; every change is logged
+  ("marked by …" when a dispatcher does it). Pill: while on scene it
+  reads "PA-05 · On scene" (✓ via `.pill.on-scene::before`) INSTEAD
+  of the Fix 3 ETA; undoing restores the ETA pill. The ETA record is
+  never edited by this — no ETA editing, per the settled decision.
+  Detail "Responding" rows show "(ETA …) · On scene since …".
+- **Branch review fixes** (from the diff audit): `mountToast()` —
+  toasts move into the open `<dialog>` (a native dialog sits above
+  every z-index, so toasts fired from the call sheet were invisible)
+  and back to `<body>` on close; this also closes the pass-5 caveat
+  that the toast sat behind the dialog. `askConfirm()`/`askText()`
+  in-app sheets replace ALL native confirm()/prompt() (delete draft,
+  nature rename/delete, address edit/delete, fleet rename, data
+  reset/clear, the menu's Reset demo). Card: `role="button"` removed
+  (a button may not contain the action bar's buttons/links); the
+  chevron is now a real labelled `<button class="card-chev">`; the
+  whole-card tap and Enter/Space behaviour are unchanged. Banner
+  first line is a button that opens its call. Home (non-member)
+  gains the stats strip (Open / No one yet / Backup / Requests).
+  Call detail regrouped (kicker, status chips, big address, quick
+  Call caller / Open in Maps, sections, outcome tiles). New call
+  form grouped into The call / Caller / Alert panels with required
+  marks on every required field (Caller name was required but
+  unmarked). Respond form gains ETA quick chips (10/15/20/30 min —
+  fill only, still validated, still not editable after responding).
+  Equipment page: friendly kind/status labels ("Call use"/"Loan",
+  "In stock"/"On a call"/"On loan"), loan status labels, and
+  "Mark returned" restricted to members who can act on the item
+  (close role, inventory manager, checked-out-by, responder on the
+  call) — the call detail's own dispatcher/coordinator Return
+  control (Fix 1) is unchanged. My stats become number tiles with
+  main's settled comparison copy kept ("ABOVE average — previous 30
+  days: n"). Closed-card pill "No one yet" → "No responders". Close
+  segment aria-label shortened to "Close this call".
+
+### Not ported (branch conflicts with settled decisions)
+
+- Branch call detail's in-stock "Use X" list + inline loan form —
+  superseded by the lend rework (owner-directed 2026-12-05).
+- Branch `equipFormHTML` (no item-code paragraph) — main's kept.
+- Branch My-stats comparison wording ("Up from the previous 30
+  days") — main's settled copy kept.
+- Branch detail's broader closed-call request-button condition —
+  main's member-only condition kept.
+- Branch New call summary's raw alertKind value — main shows the
+  friendly label (Normal / Urgent / Don't notify).
+
+### Tests
+
+New smoke section 32 (16 checks, 32a–32l): card not role=button +
+labelled chevron button; banner line opens its call; toast renders
+inside the open dialog and returns to the body on close; Caller name
+marked required; search filters + keeps focus + announces "1 call
+matches"; Clear search restores all 5 calls; search by unit code +
+nature ("pa-05 flat"); dispatcher finds a call by caller name while
+a member who cannot see that caller gets "No calls match";
+on-scene mark by responder (pill, "On scene since", log), undo
+restores the ETA pill, member cannot mark another responder
+(Store-level), dispatcher marks from the sheet (log "marked by"),
+on-scene survives reload.
+
+RE-TARGETED (behaviour unchanged, mechanism/copy changed by the
+design): section 9 clear/reset now confirm via the in-app sheet's
+Yes button instead of a stubbed native confirm; 29f nature rename
+types into the in-app sheet instead of a native prompt; 21b/31c
+"Equipment out" locators follow the regrouped detail sections;
+16-2/16-4/19-3 detail status/request sentences updated to the new
+wording (status chip "Closed — Not corrected"; one-sentence request
+status lines); 21c label regex widened for "In stock"; 30f
+first-card-top baseline moved 322 → 387 because the Calls view
+gained the sticky search box. Member Home still fits one 390×844
+screen (30e and the 19-1/20f checks pass unchanged); dispatcher
+Home's first card sits lower under the new stats strip and its
+<500px check (15c) still passes.
+
+Final: **310/310 smoke checks, zero page errors.** `node --check`
+clean on app.js, seed.js, tests/smoke.mjs. Visual check: Calls and
+Home screenshots at 390×844 from this build are BYTE-IDENTICAL
+(md5) to screenshots of the branch tree rendered locally from the
+reference files — header, prototype pill, floating tab bar, search
+box and card date format all match.
+
+### Asset version
+
+`index.html` asset version bumped `?v=20261205-lend` →
+`?v=20261205-polish` (styles.css, seed.js, app.js, and the SW cache
+name matches); the 20b SW checks were bumped with it. PUSHED 2026-12-05 and live-verified — live app.js, styles.css, manifest and sw.js byte-match local (md5).

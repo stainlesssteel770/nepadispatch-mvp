@@ -239,13 +239,18 @@ check("manage: equipment item added by coordinator", equipOk);
 const expOk = await page.evaluate(() => { try { const d = JSON.parse(DispatchStore.exportJSON()); return Array.isArray(d.calls) && Array.isArray(d.users); } catch (e) { return false; } });
 check("export JSON parses with calls+users", expOk);
 await goTab("data");
-await page.evaluate(() => { window.confirm = () => true; });
+// Polish port (2026-12-05): clear/reset now confirm in the app's own
+// sheet (no native confirm) — click the action, then the sheet's Yes.
 await clickAction("data-clear");
+await sleep(300);
+await page.click('[data-action="ask-yes"]');
 await sleep(300);
 const cleared = await page.evaluate(() => DispatchStore.state.calls.length === 0 && DispatchStore.state.equipment.length === 0);
 check("clear all my data empties calls+equipment", cleared);
 await goTab("data");
 await clickAction("data-reset");
+await sleep(300);
+await page.click('[data-action="ask-yes"]');
 await sleep(300);
 const resetOk = await page.evaluate(() => DispatchStore.state.calls.length === 5 && DispatchStore.state.equipment.length === 6);
 check("reset to fake seed restores seed", resetOk, "calls=" + (await page.evaluate(() => DispatchStore.state.calls.length)));
@@ -909,8 +914,8 @@ const badgeOk = await page.evaluate(() => {
 });
 check("16-2: closed card badge reads 'Not corrected' with spaces", badgeOk && badgeOk.ok, JSON.stringify(badgeOk));
 await openCard("INC-1043");
-const detOk = await page.evaluate(() => { const t = document.querySelector("#dlg-body").innerText; return t.includes("closed (Not corrected)") && !t.includes("NotCorrected"); });
-check("16-2: call detail status reads 'closed (Not corrected)'", detOk);
+const detOk = await page.evaluate(() => { const t = document.querySelector("#dlg-body").innerText; return t.includes("Closed — Not corrected") && !t.includes("NotCorrected"); });
+check("16-2: call detail status chip reads 'Closed — Not corrected'", detOk);
 await closeDlg();
 await setRole("u-m4");
 await goTab("history");
@@ -998,7 +1003,7 @@ await openCard("INC-1039");
 const reqStatus = await page.evaluate(() => {
   const body = document.querySelector("#dlg-body");
   return {
-    hasStatus: /Your request/.test(body.innerText) && /Pending dispatcher approval/.test(body.innerText),
+    hasStatus: /Your request/.test(body.innerText) && /pending dispatcher approval/.test(body.innerText),
     noDupButton: !body.querySelector('[data-action="request-hidden"]'),
   };
 });
@@ -1025,7 +1030,7 @@ await goTab("calls");
 await openCard("INC-1039");
 const apprStatus = await page.evaluate(() => {
   const t = document.querySelector("#dlg-body").innerText;
-  return { approved: /Approved — you can see the caller until/.test(t), callerVisible: t.includes("555-0104"), noDup: !document.querySelector('#dlg-body [data-action="request-hidden"]') };
+  return { approved: /approved — you can see the caller until/.test(t), callerVisible: t.includes("555-0104"), noDup: !document.querySelector('#dlg-body [data-action="request-hidden"]') };
 });
 check("16-4: approved request shows expiry + caller visible, still no duplicate button", apprStatus.approved && apprStatus.callerVisible && apprStatus.noDup, JSON.stringify(apprStatus));
 await closeDlg();
@@ -1048,7 +1053,7 @@ await openCard("INC-1038");
 const denyStatus = await page.evaluate(() => {
   const body = document.querySelector("#dlg-body");
   return {
-    denied: /Denied by a dispatcher/.test(body.innerText),
+    denied: /denied by a dispatcher/.test(body.innerText),
     buttonBack: !!body.querySelector('[data-action="request-hidden"]'),
   };
 });
@@ -1406,7 +1411,7 @@ const reqFb = await page.evaluate(() => {
   const tEl = document.querySelector("#toast");
   return {
     dlgOpen: document.querySelector("#dlg").open,
-    hasStatus: body && /Your request/.test(body.innerText) && /Pending dispatcher approval/.test(body.innerText),
+    hasStatus: body && /Your request/.test(body.innerText) && /pending dispatcher approval/.test(body.innerText),
     noDupButton: body && !body.querySelector('[data-action="request-hidden"]'),
     toast: !tEl.hidden && /Request sent/.test(tEl.innerText),
   };
@@ -1671,8 +1676,8 @@ const swOk = await page.evaluate(async () => {
   const keys = await cache.keys();
   return { supported: true, active: !!reg.active, caches: names, entries: keys.map((k) => { const u = new URL(k.url); return (u.pathname.split("/").pop() || "root") + u.search; }) };
 });
-check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261205-lend"), JSON.stringify(swOk));
-check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261205-lend", "app.js?v=20261205-lend", "seed.js?v=20261205-lend", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
+check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261205-polish"), JSON.stringify(swOk));
+check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261205-polish", "app.js?v=20261205-polish", "seed.js?v=20261205-polish", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
 await page.setOfflineMode(true);
 await page.reload({ waitUntil: "domcontentloaded" });
 await sleep(600);
@@ -1839,12 +1844,13 @@ check("21a: call detail shows a Mark returned control for the item out, ≥48px 
 await page.evaluate(() => { const b = document.querySelector('#dlg-body [data-action="return-equipment"]'); if (b) b.click(); });
 await sleep(400);
 const afterReturn = await page.evaluate(() => {
-  const dts = [...document.querySelectorAll("#dlg-body .kv dt")];
-  const dt = dts.find((d) => d.innerText.trim() === "Equipment out");
-  const dd = dt ? dt.nextElementSibling : null;
+  // Polish port: "Equipment out" is a detail section (h3 + p), not a
+  // kv row — same assertion, new locator.
+  const sec = [...document.querySelectorAll("#dlg-body .detail-sec")].find((s) => { const h = s.querySelector("h3"); return h && h.textContent.trim() === "Equipment out"; });
+  const p = sec ? sec.querySelector("p") : null;
   return {
     dlgOpen: document.querySelector("#dlg").open,
-    equipOut: dd ? dd.innerText.trim() : null,
+    equipOut: p ? p.innerText.trim() : null,
     out: DispatchStore.call("c1").equipmentOut.slice(),
     inStock: DispatchStore.item("e2").status === "in-stock",
   };
@@ -1857,7 +1863,7 @@ const equipState = await page.evaluate(() => {
   const card = [...document.querySelectorAll(".card")].find((c) => c.innerText.includes("Hydraulic jack"));
   return card ? { text: card.innerText.replace(/\n/g, " "), hasReturn: !!card.querySelector('[data-action="return-equipment"]') } : null;
 });
-check("21c: Equipment page shows the jack back in stock (same state)", !!equipState && /in-stock/i.test(equipState.text) && !equipState.hasReturn, JSON.stringify(equipState));
+check("21c: Equipment page shows the jack back in stock (same state)", !!equipState && /in[- ]stock/i.test(equipState.text) && !equipState.hasReturn, JSON.stringify(equipState));
 // (d) the same call now closes as Corrected through the checkmark flow, Undo appears
 await goTab("calls");
 await page.evaluate(() => {
@@ -2646,10 +2652,12 @@ check("29d: every Manage nature-row control is at least 48px tall and 24px wide"
 await page.click('[data-action="nature-up"][data-name="Dead Battery / Jump Start"]'); await sleep(300);
 const fix7Moved = await page.evaluate(() => DispatchStore.state.callNatures[0]);
 check("29f: moving a nature up still works", fix7Moved === "Dead Battery / Jump Start", "first=" + fix7Moved);
-const fix7Rename = async (d) => { await d.accept("Lockout (renamed)"); };
-page.on("dialog", fix7Rename);
+// Polish port (2026-12-05): rename now uses the in-app sheet
+// (#ask-form) instead of the native prompt — same Store result.
 await page.click('[data-action="nature-edit"][data-name="Lockout"]'); await sleep(300);
-page.off("dialog", fix7Rename);
+await page.evaluate(() => { document.querySelector("#ask-input").value = ""; });
+await page.type("#ask-input", "Lockout (renamed)");
+await page.click('#ask-form button[type="submit"]'); await sleep(300);
 const fix7Renamed = await page.evaluate(() => DispatchStore.state.callNatures.includes("Lockout (renamed)"));
 check("29f: renaming a nature still works", fix7Renamed, await page.evaluate(() => JSON.stringify(DispatchStore.state.callNatures)));
 const fix7Secs = Math.round((Date.now() - fix7Start) / 1000);
@@ -2686,7 +2694,11 @@ const fix8Gap = async () => await page.evaluate(() => {
 let fix8 = await fix8Gap();
 check("30a: gap between last call card and footer at 390px is clear (>= 40px)", fix8.gap >= 40, "gap=" + fix8.gap + "px");
 check("30c: footer text unchanged", fix8.footText.includes("Static prototype for single-phone testing") && fix8.footText.includes("No server, no network calls, no real dispatch") && fix8.footText.includes("See README.md"), fix8.footText.slice(0, 120));
-check("30f: first call card top unchanged at 390px", fix8.firstTop >= 300 && fix8.firstTop <= 340, "firstTop=" + fix8.firstTop);
+// Polish port (2026-12-05): the Calls view gained the sticky search
+// box above the list, so the first card starts lower — measured
+// firstTop=387 (was 322). The guard's point (Fix 8 didn't shift the
+// first card) now anchors on the new baseline.
+check("30f: first call card top at the new-design baseline at 390px", fix8.firstTop >= 370 && fix8.firstTop <= 400, "firstTop=" + fix8.firstTop);
 check("30g: no page overflow at 390px on Calls", fix8.docW <= 390, "docW=" + fix8.docW);
 // 30d: last card still fully tappable to open (fix-doc smoke check 2).
 const fix8LastInc = await page.evaluate(() => {
@@ -2778,12 +2790,11 @@ check("31b: Add with an unknown code shows an inline error and checks nothing ou
 await setCode("101");
 await clickDlgAction("equip-add-code");
 const addedByCode = await page.evaluate(() => {
-  const dts = [...document.querySelectorAll("#dlg-body .kv dt")];
-  const dt = dts.find((d) => d.innerText.trim() === "Equipment out");
+  const sec = [...document.querySelectorAll("#dlg-body .detail-sec")].find((s) => { const h = s.querySelector("h3"); return h && h.textContent.trim() === "Equipment out"; });
   return {
     out: DispatchStore.call("c1").equipmentOut.slice(),
     status: DispatchStore.item("e1").status,
-    equipOutText: dt && dt.nextElementSibling ? dt.nextElementSibling.innerText : "",
+    equipOutText: sec ? sec.innerText : "",
   };
 });
 check("31c: Add with code 101 checks the Jump starter pack out on the call", addedByCode.out.includes("e1") && addedByCode.status === "out-on-call" && addedByCode.equipOutText.includes("Jump starter pack"), JSON.stringify(addedByCode));
@@ -2900,6 +2911,121 @@ const removedPend = await page.evaluate(() => {
 });
 check("31j: Remove from call clears the pending lent item — no loan, no button, item still in stock", removedPend.backOnDetail && removedPend.btnGone && !removedPend.pend.includes("e4") && !removedPend.loanForItem && removedPend.status === "in-stock", JSON.stringify(removedPend));
 await closeDlg();
+
+// 32. Polish port (2026-12-05) — the branch's look + Calls search +
+// on-scene status, ported onto main (lend rework kept). Adapted from
+// the branch suite's sections 31/32.
+// (a) cards are not role=button; the chevron is a real labelled button
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+await setRole("u-disp");
+await goTab("calls");
+const polCard = await page.evaluate(() => {
+  const card = document.querySelector(".call-card");
+  const chev = card.querySelector(".card-chev");
+  return { role: card.getAttribute("role"), chevTag: chev.tagName, chevLabel: chev.getAttribute("aria-label") || "" };
+});
+check("32a: call card is not announced as a button; its chevron is a real labelled open button", polCard.role !== "button" && polCard.chevTag === "BUTTON" && /Open INC-/.test(polCard.chevLabel), JSON.stringify(polCard));
+// (b) the alert banner's first line is a button that opens its call
+await setRole("u-m1");
+await page.evaluate(() => { DispatchStore.requestBackup("c1"); });
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+await page.click(".banner-line"); await sleep(400);
+const polBanner = await page.evaluate(() => ({ open: document.querySelector("#dlg").open, txt: document.querySelector("#dlg-body").innerText }));
+check("32b: tapping the alert banner line opens that call", polBanner.open && polBanner.txt.includes("INC-1042"), polBanner.txt.slice(0, 120));
+await closeDlg();
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+// (c) a toast fired from inside the call sheet renders inside the
+// dialog (visible), and returns to the page when the sheet closes
+await setRole("u-m3");
+await goTab("calls");
+await openCard("INC-1043");
+await page.click('[data-action="request-callback"]'); await sleep(300);
+const polToast = await page.evaluate(() => { const t = document.querySelector("#toast"); return { parent: t.parentElement.id || t.parentElement.tagName, hidden: t.hidden, txt: t.innerText }; });
+check("32c: toast from the call sheet renders inside the dialog, not hidden behind it", polToast.parent === "dlg" && !polToast.hidden && /Request sent/.test(polToast.txt), JSON.stringify(polToast));
+await closeDlg(); await sleep(200);
+const polToast2 = await page.evaluate(() => document.querySelector("#toast").parentElement.tagName);
+check("32c: toast returns to the page body after the sheet closes", polToast2 === "BODY", polToast2);
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+// (d) Caller name is marked required on the New call form (it always
+// was required — the mark was missing)
+await setRole("u-disp");
+await goTab("new");
+const polReq = await page.evaluate(() => {
+  const lab = [...document.querySelectorAll("label")].find((l) => l.htmlFor === "nc-name");
+  return lab ? lab.innerText : "";
+});
+check("32d: Caller name is marked required on the New call form", polReq.includes("*"), polReq);
+// (e) search filters, keeps focus, announces the count
+await goTab("calls");
+await page.type("#call-search", "market"); await sleep(300);
+const polS1 = await page.evaluate(() => ({
+  cards: [...document.querySelectorAll(".call-card")].map((c) => c.querySelector(".card-inc").innerText),
+  count: (document.querySelector(".search-count") || {}).innerText || "",
+  focus: document.activeElement.id,
+}));
+check("32e: search 'market' shows only the Market St call, announces '1 call matches', box keeps focus", polS1.cards.length === 1 && polS1.cards[0].includes("INC-1043") && polS1.count.includes("1 call matches") && polS1.focus === "call-search", JSON.stringify(polS1));
+// (f) Clear search restores the full list
+await page.click('[data-action="search-clear"]'); await sleep(300);
+const polS2 = await page.evaluate(() => ({ cards: document.querySelectorAll(".call-card").length, val: document.querySelector("#call-search").value }));
+check("32f: Clear search restores all 5 calls and empties the box", polS2.cards === 5 && polS2.val === "", JSON.stringify(polS2));
+// (g) search matches responder unit code + nature words together
+await page.type("#call-search", "pa-05 flat"); await sleep(300);
+const polS3 = await page.evaluate(() => [...document.querySelectorAll(".call-card")].map((c) => c.querySelector(".card-inc").innerText));
+check("32g: search 'pa-05 flat' matches by unit code + nature", polS3.length === 1 && polS3[0].includes("INC-1042"), JSON.stringify(polS3));
+await page.click('[data-action="search-clear"]'); await sleep(300);
+// (h) caller privacy in search: a dispatcher finds a call by its
+// caller's name; a member who cannot see that caller gets no match
+await page.type("#call-search", "ben demo"); await sleep(300);
+const polS4 = await page.evaluate(() => [...document.querySelectorAll(".call-card")].map((c) => c.querySelector(".card-inc").innerText));
+check("32h: dispatcher search finds the call by caller name (dispatchers can see callers)", polS4.length === 1 && polS4[0].includes("INC-1043"), JSON.stringify(polS4));
+await page.click('[data-action="search-clear"]'); await sleep(300);
+await setRole("u-m3");
+await page.type("#call-search", "ben demo"); await sleep(300);
+const polS5 = await page.evaluate(() => ({ cards: document.querySelectorAll(".call-card").length, count: (document.querySelector(".search-count") || {}).innerText || "" }));
+check("32h: member who cannot see the caller gets NO match on the caller's name", polS5.cards === 0 && polS5.count.includes("No calls match"), JSON.stringify(polS5));
+await page.click('[data-action="search-clear"]'); await sleep(300);
+// (i) on-scene: a responder marks themselves from the call sheet;
+// the pill swaps ETA for "On scene" (✓ via the on-scene class), the
+// detail shows "On scene since", and the change is logged
+await setRole("u-m1");
+await goTab("calls");
+await openCard("INC-1042");
+await page.click('[data-action="on-scene"][data-user="u-m1"]'); await sleep(300);
+const polOS1 = await page.evaluate(() => ({
+  dlg: document.querySelector("#dlg-body").innerText,
+  undo: !!document.querySelector('[data-action="off-scene"][data-user="u-m1"]'),
+  log: DispatchStore.state.activityLog[0].text,
+}));
+check("32i: responder marks on scene — detail shows 'On scene since', undo offered, change logged", polOS1.dlg.includes("On scene since") && polOS1.undo && /on scene at INC-1042/.test(polOS1.log), polOS1.log);
+await closeDlg();
+const polOS2 = await page.evaluate(() => [...document.querySelectorAll(".pill")].map((p) => ({ t: p.textContent, cls: p.className })));
+check("32i: card pill reads 'PA-05 · On scene' with the on-scene class (ETA replaced while on scene)", polOS2.some((p) => p.t.includes("PA-05 · On scene") && p.cls.includes("on-scene")), JSON.stringify(polOS2));
+// (j) undo restores the Fix 3 ETA pill
+await openCard("INC-1042");
+await page.click('[data-action="off-scene"][data-user="u-m1"]'); await sleep(300);
+await closeDlg();
+const polOS3 = await page.evaluate(() => [...document.querySelectorAll(".pill")].map((p) => p.textContent));
+check("32j: undoing on-scene restores the ETA pill ('PA-05 · 15 min')", polOS3.some((t) => t.includes("PA-05 · 15 min")), JSON.stringify(polOS3));
+// (k) a member cannot mark someone else on scene (Store-level)
+await setRole("u-m3");
+const polOS5 = await page.evaluate(() => DispatchStore.setOnScene("c1", "u-m1", true));
+check("32k: a member cannot mark another responder on scene", polOS5.ok === false, JSON.stringify(polOS5));
+// (l) a dispatcher CAN mark a responder from the sheet; the log
+// names the marker; the mark survives a reload
+await setRole("u-disp");
+await goTab("calls");
+await openCard("INC-1042");
+await page.click('[data-action="on-scene"][data-user="u-m1"]'); await sleep(300);
+const polOS6 = await page.evaluate(() => DispatchStore.state.activityLog[0].text);
+check("32l: dispatcher marks a responder on scene from the sheet — log says 'marked by'", /marked by Dana Dispatcher/.test(polOS6), polOS6);
+await closeDlg();
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+const polOS7 = await page.evaluate(() => { const c = DispatchStore.call("c1"); return c.responders[0].onSceneAt || ""; });
+check("32l: on-scene mark survives a reload (stored on the responder record)", polOS7.length > 0, polOS7);
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
 
 check("no page errors", errors.length === 0, errors.join(" | ").slice(0, 300));
 
