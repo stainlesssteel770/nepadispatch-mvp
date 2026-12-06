@@ -28,48 +28,35 @@ window.DISPATCH_SEED = {
     { id: "v3", name: "Pickup Truck", active: false }
   ],
   equipment: [
-    // Every item has its own item number (tag), as printed on its
-    // label / QR code in the garage. Several of the same kind is normal.
-    { id: "e1", tag: "EQ-101", name: "Jump starter pack", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
-    { id: "e2", tag: "EQ-201", name: "Hydraulic jack", kind: "call-only", status: "out-on-call", callId: "c1", checkedOutBy: "u-m1" },
-    { id: "e3", tag: "EQ-301", name: "Tire inflator", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
-    { id: "e4", tag: "EQ-401", name: "Flashlight set", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
-    { id: "e5", tag: "EQ-501", name: "Lockout kit", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
-    { id: "e6", tag: "EQ-601", name: "Spare tire (loan)", kind: "loan-only", status: "out-on-loan", callId: "c4", checkedOutBy: "u-m2" },
-    { id: "e7", tag: "EQ-102", name: "Jump starter pack", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
-    { id: "e8", tag: "EQ-103", name: "Jump starter pack", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
-    { id: "e9", tag: "EQ-202", name: "Hydraulic jack", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
-    { id: "e10", tag: "EQ-302", name: "Tire inflator", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
-    { id: "e11", tag: "EQ-502", name: "Lockout kit", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
-    { id: "e12", tag: "EQ-701", name: "Gas can, 2 gal", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
-    { id: "e13", tag: "EQ-702", name: "Gas can, 2 gal", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null },
-    { id: "e14", tag: "EQ-602", name: "Spare tire (loan)", kind: "loan-only", status: "in-stock", callId: null, checkedOutBy: null }
+    { id: "e1", name: "Jump starter pack", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null, code: "101" },
+    { id: "e2", name: "Hydraulic jack", kind: "call-only", status: "out-on-call", callId: "c1", checkedOutBy: "u-m1", code: "102" },
+    { id: "e3", name: "Tire inflator", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null, code: "103" },
+    { id: "e4", name: "Flashlight set", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null, code: "104" },
+    { id: "e5", name: "Lockout kit", kind: "call-only", status: "in-stock", callId: null, checkedOutBy: null, code: "105" },
+    { id: "e6", name: "Spare tire (loan)", kind: "loan-only", status: "out-on-loan", callId: "c4", checkedOutBy: "u-m2", code: "106" }
   ],
   loans: [
-    { id: "l1", itemId: "e6", callId: "c4", borrower: "Dana Demo", loanAgreed: true, status: "out", createdAt: "2026-11-10T10:00:00",
-      collateralCollected: true, collateralNote: "$40 cash deposit (fake)", dueDate: "2026-11-17", returnedAt: null }
+    { id: "l1", itemId: "e6", callId: "c4", borrower: "Dana Demo", loanAgreed: true, status: "picked-up", createdAt: "2026-11-10T10:00:00" }
   ],
   calls: [
     {
       id: "c1", incident: "INC-1042", nature: "Flat Tire", status: "open",
-      address: "100 Main St, Kingston, PA", crossStreets: "Near Main St & Union St", vehicle: "Honda Accord",
-      vehicleColor: "Silver", plate: "ABC-1234",
+      address: "100 Main St, Kingston, PA", vehicle: "Honda Accord",
       callerName: "Avi Demo", callerPhone: "555-0101",
       notes: "Front right tire flat, spare in trunk.",
       coordinates: "", mapsLink: "", urgent: false, notify: true,
       createdAt: "2026-11-17T14:20:00", closedAt: null, outcome: null,
       responders: [{ userId: "u-m1", eta: "15 min", at: "2026-11-17T14:25:00" }],
-      backupNeeded: false, equipmentOut: ["e2"]
+      backupNeeded: false, equipmentOut: ["e2"], lentPending: []
     },
     {
       id: "c2", incident: "INC-1043", nature: "Dead Battery / Jump Start", status: "open",
-      address: "45 Market St, Wilkes-Barre, PA", crossStreets: "Between Market St & River St", vehicle: "Toyota Camry",
-      vehicleColor: "Blue", plate: "XYZ-5678",
+      address: "45 Market St, Wilkes-Barre, PA", vehicle: "Toyota Camry",
       callerName: "Ben Demo", callerPhone: "555-0102",
       notes: "Car will not start, lights dim.",
       coordinates: "", mapsLink: "", urgent: true, notify: true,
       createdAt: "2026-11-17T15:05:00", closedAt: null, outcome: null,
-      responders: [], backupNeeded: false, equipmentOut: []
+      responders: [], backupNeeded: false, equipmentOut: [], lentPending: []
     },
     {
       id: "c3", incident: "INC-1044", nature: "Lockout", status: "draft",
@@ -78,7 +65,7 @@ window.DISPATCH_SEED = {
       notes: "Keys locked in truck.",
       coordinates: "", mapsLink: "", urgent: false, notify: false,
       createdAt: "2026-11-17T15:30:00", closedAt: null, outcome: null,
-      responders: [], backupNeeded: false, equipmentOut: []
+      responders: [], backupNeeded: false, equipmentOut: [], lentPending: []
     },
     {
       id: "c4", incident: "INC-1039", nature: "Out of Fuel", status: "closed",
@@ -88,31 +75,18 @@ window.DISPATCH_SEED = {
       coordinates: "", mapsLink: "", urgent: false, notify: true,
       createdAt: "2026-11-10T09:00:00", closedAt: "2026-11-10T09:50:00", outcome: "Corrected",
       responders: [{ userId: "u-m2", eta: "20 min", at: "2026-11-10T09:10:00" }],
-      backupNeeded: false, equipmentOut: []
+      backupNeeded: false, equipmentOut: [], lentPending: []
     },
     {
       id: "c5", incident: "INC-1038", nature: "Flat Tire", status: "closed",
       address: "100 Main St, Kingston, PA", vehicle: "Chevy Malibu",
-      callerName: "Avi Demo", callerPhone: "555-0101",
+      callerName: "Eli Demo", callerPhone: "555-0105",
       notes: "Caller cancelled before anyone arrived.",
       coordinates: "", mapsLink: "", urgent: false, notify: true,
       createdAt: "2026-11-09T18:00:00", closedAt: "2026-11-09T18:20:00", outcome: "Cancelled",
-      responders: [], backupNeeded: false, equipmentOut: []
+      responders: [], backupNeeded: false, equipmentOut: [], lentPending: []
     }
   ],
-  // Flagged callers (phone digits) and notes saved with an address.
-  // Fake notes for testing only.
-  flaggedCallers: [
-    { phone: "5550104", category: "prank", note: "Fake flag for testing: confirm the exact spot by phone before sending anyone.", by: "u-coord", at: "2026-11-10T10:30:00" }
-  ],
-  flagLog: [
-    { phone: "5550104", action: "flagged", category: "prank", note: "Fake flag for testing: confirm the exact spot by phone before sending anyone.", by: "u-coord", at: "2026-11-10T10:30:00" }
-  ],
-  // Who opened a call while its caller's number was showing (R7).
-  callerViews: [],
-  addressNotes: {
-    "45 Market St, Wilkes-Barre, PA": "Fake note: the lot entrance is on River St, gate code 1234."
-  },
   hiddenRequests: [
     { id: "r1", callId: "c4", requesterId: "u-m2", fields: ["name", "phone"], status: "approved", durationMinutes: 60, approvedBy: "u-disp", approvedAt: "2026-11-10T10:00:00", expiresAt: "2026-11-10T11:00:00" }
   ],

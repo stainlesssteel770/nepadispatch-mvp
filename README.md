@@ -49,31 +49,22 @@ proof that it works there.
   hidden, not shown disabled.
 - **Home**: what needs your attention — your calls, open calls needing
   a response, backup-needed calls.
-- **New call** (dispatcher/coordinator): nature, address or location
-  (a street address, or a description like "I-81 N near exit 170";
-  coordinates or a Google Maps link also count), typeahead from saved
-  addresses, history suggestions offered — never auto-selected —
-  vehicle, caller name (optional) and callback number (or tick "No
-  callback number"), notes; a warning if the address already has an
-  open call. You
-  review a one-page summary, then **Put out call** or **Save as draft**.
-- **Calls**: open a call to respond with a typed ETA (members and
-  dispatchers), mark yourself on scene, call or text the caller,
-  request/clear backup, use equipment, create a loan, close with one of
-  the seven outcomes (equipment still out is returned as part of
-  closing), or reopen. Staff can send the alert again when nobody has
-  responded.
+- **New call** (dispatcher/coordinator): nature, address (typeahead from
+  saved addresses, history suggestions offered — never auto-selected),
+  vehicle, caller name/phone, notes, optional coordinates / Google Maps
+  link. You review a one-page summary, then **Put out call** or
+  **Save as draft**.
+- **Calls**: open a call to respond with an ETA (typed, or “Use my
+  location” with a manual fallback), request/clear backup, use equipment,
+  create a loan, close with one of the seven outcomes, reopen, or use
+  the Interstate placeholder button (visible, sends nothing).
 - **Caller privacy**: a member sees the caller name/phone only while
   responding to that call, or with an approved grant. Otherwise it is
-  hidden. A member taps "Ask for caller details"; any dispatcher
-  approves it for 15 min, 30 min, 1 hr, 1 day or 1 week (no "forever").
-  Requests and grants are logged (Requests tab), and dispatchers can
-  see who opened a call while its caller was showing. Flagged callers
-  carry a kind (safety, abusive, prank, other) and a history of edits.
-- **Equipment**: one active checkout per item; nothing stays out on a
-  closed call (closing names what is out and returns it). Loans can
-  have a due date and show Overdue once it passes. QR scanning works on
-  iPhone too, with a small reader bundled in `vendor/` (no network). Loans use a “loan agreed” checkbox,
+  hidden. A member can request the callback number (or name + phone
+  after a call closes); any dispatcher approves it for 15 min, 30 min,
+  1 hr, or forever. Requests and grants are logged (Requests tab).
+- **Equipment**: one active checkout per item; equipment must be
+  returned before a call can close. Loans use a “loan agreed” checkbox,
   no signing.
 - **Manage** (coordinator and above): add/edit members, add/edit/
   reorder/delete call natures, add/edit/delete saved addresses plus
@@ -108,7 +99,7 @@ the app is safe for live dispatch.
 
 ## Tests
 
-`tests/smoke.mjs` — 392 browser checks (headless Chrome via
+`tests/smoke.mjs` — 201 browser checks (headless Chrome via
 puppeteer-core). It needs `puppeteer-core` installed and Chrome
 available; set `CHROME_PATH` to your Chrome binary. Run from the repo
 root while serving the directory (see “Run it locally”):

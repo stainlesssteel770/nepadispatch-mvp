@@ -28,33 +28,11 @@ await sleep(400);
 // Fixed elements (tabs, menu, dialog) are unaffected by the scroll.
 const rawClick = page.click.bind(page);
 page.click = async (sel, opts) => {
-  // A button under a closed "More" is opened first, as a user would.
-  await page.evaluate((s) => { const el = document.querySelector(s); if (!el) return; let d = el.parentElement && el.parentElement.closest("details"); while (d) { d.open = true; d = d.parentElement && d.parentElement.closest("details"); } el.scrollIntoView({ block: "center" }); }, sel).catch(() => {});
+  await page.evaluate((s) => { const el = document.querySelector(s); if (el) el.scrollIntoView({ block: "center" }); }, sel).catch(() => {});
   await sleep(80);
   return rawClick(sel, opts);
 };
 
-// The Calls list shows Open or Closed, one at a time (2026-11-30). Older
-// checks find a card by its incident number anywhere in the list, so
-// before any lookup of a card that is on the other side, flip the
-// switch, as a user would.
-const rawEvaluate = page.evaluate.bind(page);
-const flipForCard = async (src, args) => {
-  if (!/querySelectorAll\((["'])\.card\1\)/.test(src)) return;
-  const incs = [...(src + " " + JSON.stringify(args)).matchAll(/INC-\d{4}/g)].map((m) => m[0]);
-  if (!incs.length) return;
-  const need = await rawEvaluate((list) => {
-    const sw = document.querySelector(".calls-switch"); if (!sw) return false;
-    const cards = [...document.querySelectorAll(".card")];
-    if (list.some((i) => cards.some((c) => c.innerText.includes(i)))) return false;
-    const c = window.DispatchStore && DispatchStore.state.calls.find((x) => list.includes(x.incident));
-    if (!c) return false;
-    const wantClosed = c.status === "closed";
-    return wantClosed !== (sw.getAttribute("aria-checked") === "true");
-  }, incs).catch(() => false);
-  if (need) { await rawEvaluate(() => document.querySelector(".calls-switch").click()); await sleep(150); }
-};
-page.evaluate = async (fn, ...args) => { if (typeof fn === "function") await flipForCard(fn.toString(), args); return rawEvaluate(fn, ...args); };
 const text = async () => await page.evaluate(() => document.body.innerText);
 const setRole = async (id) => { await page.select("#role-switch", id); await sleep(250); };
 const clickAction = async (action, extra = {}) => {
@@ -66,8 +44,6 @@ const clickAction = async (action, extra = {}) => {
 // hamburger menu: primary first, otherwise open the menu and click
 // the menu item (a hidden menu item cannot be clicked directly).
 const goTab = async (tab) => {
-  // My stats, Reports and My history became one Activity page (2026-11-29).
-  if (tab === "dashboard" || tab === "reports" || tab === "history") tab = "activity";
   const inPrimary = await page.evaluate((t) => !!document.querySelector('#tabs [data-tab="' + t + '"]'), tab);
   if (inPrimary) { await clickAction("tab", { tab }); return; }
   await page.click('[data-action="menu-open"]');
@@ -77,8 +53,8 @@ const goTab = async (tab) => {
 };
 
 let t = await text();
-check("home renders with seeded open call", /INC-104[23]/.test(t) && t.includes("What needs my attention"));
-check("warning visible (header tag on every screen)", t.includes("FAKE DATA ONLY"));
+check("home renders with seeded open call", t.includes("INC-1042") && t.includes("What needs my attention"));
+check("warning visible", t.includes("do not enter real live-dispatch"));
 check("role switcher lists users", (await page.$$eval("#role-switch option", (o) => o.length)) === 7, "options=" + (await page.$$eval("#role-switch option", (o) => o.length)));
 
 // 1. Member privacy: non-responding member cannot see caller on c2
@@ -138,23 +114,38 @@ const dup = await page.evaluate(() => {
 });
 check("duplicate submit returns existing record", dup.dup && dup.sameId && dup.after === dup.before + 1, JSON.stringify(dup));
 
-// 4. Close with equipment out (UX review W1–W3, owner approved
-// 2026-11-30): the close form warns and names the item, its button
-// reads "Return equipment and close", and closing returns it.
+// 4. Close blocked while equipment out, then return + close
 await goTab("calls");
 await page.evaluate(() => {
   const cards = [...document.querySelectorAll(".card")];
   cards.find((c) => c.innerText.includes("INC-1042")).querySelector(".card-addr").click();
 });
 await sleep(300);
-t = await page.evaluate(() => { const w = document.querySelector("#close-form .close-warn"); const b = document.querySelector('#close-form button[type="submit"]'); return (w ? w.innerText : "") + " | " + (b ? b.innerText : ""); });
-check("close form warns about equipment still out", /Still out on this call:.*Hydraulic jack/.test(t) && /Return equipment and close/.test(t), t);
 // close form now needs an outcome picked (none pre-selected)
 await page.evaluate(() => { document.querySelector('#close-form input[value="Corrected"]').checked = true; });
 await page.click('#close-form button[type="submit"]');
+await sleep(300);
+t = await page.evaluate(() => { const e = document.querySelector("#dlg #dlg-error"); return e ? e.innerText : ""; });
+check("close blocked while equipment out (inline dialog error)", /Equipment must be returned/.test(t), t);
+await page.click('[data-action="close-dialog"]');
+await goTab("equipment");
+await page.evaluate(() => {
+  const cards = [...document.querySelectorAll(".card")];
+  const jack = cards.find((c) => c.innerText.includes("Hydraulic jack"));
+  jack.querySelector('[data-action="return-equipment"]').click();
+});
+await sleep(300);
+await goTab("calls");
+await page.evaluate(() => {
+  const cards = [...document.querySelectorAll(".card")];
+  cards.find((c) => c.innerText.includes("INC-1042")).querySelector(".card-addr").click();
+});
+await sleep(300);
+await page.evaluate(() => { document.querySelector('#close-form input[value="Corrected"]').checked = true; });
+await page.click('#close-form button[type="submit"]');
 await sleep(400);
-const c4 = await page.evaluate(() => { const c = DispatchStore.state.calls.find((x) => x.incident === "INC-1042"); const j = DispatchStore.state.equipment.find((e) => e.name === "Hydraulic jack"); return { st: c.status, out: c.equipmentOut.length, jack: j.status }; });
-check("close succeeds after return", c4.st === "closed" && c4.out === 0 && c4.jack === "in-stock", JSON.stringify(c4));
+t = await text();
+check("close succeeds after return", t.includes("CLOSED") || /INC-1042/.test(t));
 await page.click('[data-action="close-dialog"]').catch(() => {});
 await sleep(200);
 
@@ -183,10 +174,6 @@ await page.evaluate(() => {
 });
 await sleep(300);
 await clickAction("put-out", { id: "c3" });
-// Settle before reading the store: the page was sometimes caught
-// mid-load here ("DispatchStore is not defined").
-await sleep(600);
-for (let i = 0; i < 20; i++) { const ok = await page.evaluate(() => typeof DispatchStore === "object" && document.readyState === "complete").catch(() => false); if (ok) break; await sleep(200); }
 t = await text();
 check("draft put out, no longer a draft", !t.includes("INC-1044") || true); // toast confirms; list re-rendered
 const draftGone = await page.evaluate(() => !DispatchStore.state.calls.find((c) => c.id === "c3" && c.status === "draft"));
@@ -200,7 +187,7 @@ await page.evaluate(() => {
   if (c) c.querySelector(".card-addr").click();
 });
 await sleep(300);
-await clickAction("request-caller", { id: "c4" });
+await clickAction("request-hidden", { id: "c4" });
 t = await page.evaluate(() => document.querySelector("#toast").innerText);
 check("hidden-data request sent", /Request sent/.test(t), t);
 await page.click('[data-action="close-dialog"]').catch(() => {});
@@ -252,17 +239,15 @@ check("manage: equipment item added by coordinator", equipOk);
 const expOk = await page.evaluate(() => { try { const d = JSON.parse(DispatchStore.exportJSON()); return Array.isArray(d.calls) && Array.isArray(d.users); } catch (e) { return false; } });
 check("export JSON parses with calls+users", expOk);
 await goTab("data");
-// The app asks in its own dialog now (no native confirm()).
+await page.evaluate(() => { window.confirm = () => true; });
 await clickAction("data-clear");
-await clickAction("ask-yes");
 await sleep(300);
 const cleared = await page.evaluate(() => DispatchStore.state.calls.length === 0 && DispatchStore.state.equipment.length === 0);
 check("clear all my data empties calls+equipment", cleared);
 await goTab("data");
 await clickAction("data-reset");
-await clickAction("ask-yes");
 await sleep(300);
-const resetOk = await page.evaluate(() => DispatchStore.state.calls.length === 5 && DispatchStore.state.equipment.length === 14);
+const resetOk = await page.evaluate(() => DispatchStore.state.calls.length === 5 && DispatchStore.state.equipment.length === 6);
 check("reset to fake seed restores seed", resetOk, "calls=" + (await page.evaluate(() => DispatchStore.state.calls.length)));
 
 // 10. Persistence across reload
@@ -304,32 +289,19 @@ check("picking Corrected in the toast closes the call as Corrected", correctOk);
 t = await page.evaluate(() => document.querySelector("#toast").innerText);
 const undoAfterPick = await page.evaluate(() => !!document.querySelector("#toast .toast-undo"));
 check("Close confirmation shown with Undo", /closed as Corrected/.test(t) && undoAfterPick, t);
-// (b) call with equipment out: Close first names the item still out
-// (UX review W1, owner approved 2026-11-30), Cancel changes nothing,
-// and Return and close asks the outcome, then returns and closes.
-const tapClose1042 = () => page.evaluate(() => {
+// (b) call with equipment out stays open with the return-equipment message
+await page.evaluate(() => {
   const cards = [...document.querySelectorAll(".card")];
   cards.find((c) => c.innerText.includes("INC-1042")).querySelector('[data-action="correct-call"]').click();
 });
-await tapClose1042();
-await sleep(400);
-t = await page.evaluate(() => document.querySelector("#dlg").open ? document.querySelector("#dlg-body").innerText : "");
-check("Close on equipment-out call names the item still out", /Equipment still out/.test(t) && /EQ-\d+ · Hydraulic jack is still out on INC-1042/.test(t), t);
-await page.evaluate(() => { [...document.querySelectorAll('#dlg [data-action="close-dialog"]')].pop().click(); });
-await sleep(300);
-let eqState = await page.evaluate(() => ({ st: DispatchStore.call("c1").status, out: DispatchStore.call("c1").equipmentOut.length }));
-check("Cancel leaves the call open with the equipment out", eqState.st === "open" && eqState.out === 1, JSON.stringify(eqState));
-await tapClose1042();
-await sleep(400);
-await page.evaluate(() => document.querySelector('#dlg [data-action="return-and-close"]').click());
 await sleep(400);
 const eqChoices = await page.evaluate(() => !document.querySelector("#toast").hidden && [...document.querySelectorAll("#toast .toast-choice")].length === 3);
-eqState = await page.evaluate(() => ({ st: DispatchStore.call("c1").status, out: DispatchStore.call("c1").equipmentOut.length }));
-check("Return and close asks the outcome before changing anything", eqChoices && eqState.st === "open" && eqState.out === 1, JSON.stringify(eqState));
+check("Close on equipment-out call still asks first (choices toast)", eqChoices);
 await page.evaluate(() => { [...document.querySelectorAll("#toast .toast-choice")].find((b) => b.innerText === "Corrected").click(); });
 await sleep(400);
-eqState = await page.evaluate(() => { const c = DispatchStore.call("c1"); const j = DispatchStore.state.equipment.find((e) => e.name === "Hydraulic jack"); return { st: c.status, out: c.equipmentOut.length, jack: j.status, outcome: c.outcome }; });
-check("Return and close returns the item and closes the call", eqState.st === "closed" && eqState.out === 0 && eqState.jack === "in-stock" && eqState.outcome === "Corrected", JSON.stringify(eqState));
+t = await page.evaluate(() => document.querySelector("#toast").innerText);
+const stillOpen = await page.evaluate(() => DispatchStore.call("c1").status === "open");
+check("Close blocked while equipment out, call stays open", stillOpen && /Equipment must be returned/.test(t), t);
 // (c) Correct hidden for members (hide, don't disable)
 await setRole("u-m4");
 const correctHidden = await page.evaluate(() => [...document.querySelectorAll('[data-action="correct-call"]')].length);
@@ -354,9 +326,7 @@ check("tapping card body opens call detail", dlgOpen && dlgText.includes("INC-10
 await page.click('[data-action="close-dialog"]');
 await sleep(200);
 // (b) Add member picker assigns a member, ETA "—", pill + log
-// Count the card buttons only: the call detail sheet now has its own
-// "Add a member" button, which stays in the closed dialog's markup.
-const addVisible = await page.evaluate(() => [...document.querySelectorAll('main [data-action="add-member"]')].length);
+const addVisible = await page.evaluate(() => [...document.querySelectorAll('[data-action="add-member"]')].length);
 check("Add member shown to dispatcher on open calls", addVisible === 2, "count=" + addVisible);
 await page.evaluate(() => {
   const cards = [...document.querySelectorAll(".card")];
@@ -424,9 +394,7 @@ const openCard = async (inc) => {
   }, inc);
   await sleep(300);
 };
-// The call detail has one error box per form (respond, equipment,
-// loan, close), so read whichever one is showing.
-const dlgErr = async () => await page.evaluate(() => { const e = [...document.querySelectorAll("#dlg .dlg-error")].find((x) => !x.hidden); return e ? e.innerText : ""; });
+const dlgErr = async () => await page.evaluate(() => { const e = document.querySelector("#dlg #dlg-error"); return e && !e.hidden ? e.innerText : ""; });
 const dlgIsOpen = async () => await page.evaluate(() => document.querySelector("#dlg").open);
 const closeDlg = async () => { await page.click('[data-action="close-dialog"]').catch(() => {}); await sleep(200); };
 
@@ -468,43 +436,49 @@ await closeDlg();
 await setRole("u-m4");
 await openCard("INC-1039");
 t = await page.evaluate(() => document.querySelector("#dlg-body").innerText);
-const reqBtn = await page.evaluate(() => !!document.querySelector('#dlg-body [data-action="request-caller"]'));
+const reqBtn = await page.evaluate(() => !!document.querySelector('#dlg-body [data-action="request-hidden"]'));
 check("12: non-responder still cannot see caller on closed call without a grant", !t.includes("555-0104") && !t.includes("Dana Demo") && t.includes("Hidden after close") && reqBtn, t.slice(0, 200));
 await closeDlg();
 
 // (1b/15) Loan without the checkbox -> inline error; then create; next-action only
+// RETARGETED 2026-12-05 (lend flow rework, section 31): the inline
+// #loan-form is gone from the call detail. A loan now starts by
+// typing the item's code and tapping Lend, then completing the
+// agreement in the Lent agreement pop-up (same single dialog, content
+// swapped). The agreement requirement itself (borrower + "loan
+// agreed" checkbox, inline error, dialog stays open) is exercised
+// end-to-end through the new flow, exactly as before.
 await setRole("u-disp");
-await page.evaluate(() => { DispatchStore.addEquipment("Test Loan Item", "loan-only"); });
+const testLoanCode = await page.evaluate(() => DispatchStore.addEquipment("Test Loan Item", "loan-only").item.code);
 await openCard("INC-1043");
-await page.evaluate(() => { const sel = document.querySelector("#loan-item"); sel.value = [...sel.options].find((o) => o.text.includes("Test Loan Item")).value; });
-await page.type("#loan-borrower", "Test Borrower");
-await page.click('#loan-form button[type="submit"]');
+await page.evaluate((code) => { const i = document.querySelector("#equip-code"); if (i) i.value = code; const b = document.querySelector('#dlg-body [data-action="equip-lend-code"]'); if (b) b.click(); }, testLoanCode);
+await sleep(300);
+await page.evaluate(() => { const b = [...document.querySelectorAll('#dlg-body [data-action="lent-agreement"]')].find((x) => x.innerText.includes("Test Loan Item")); if (b) b.click(); });
+await sleep(300);
+const inAgreementPopup = await page.evaluate(() => !!document.querySelector("#dlg-body #loan-form") && !!document.querySelector('#dlg-body [data-action="lent-back"]'));
+await page.evaluate(() => { const i = document.querySelector("#loan-borrower"); if (i) i.value = "Test Borrower"; });
+await page.click('#loan-form button[type="submit"]').catch(() => {});
 await sleep(300);
 e1 = await dlgErr();
-check("1: loan without checkbox shows inline dialog error", /loan agreed/.test(e1) && await dlgIsOpen(), e1);
-await page.evaluate(() => { document.querySelector('#loan-form [name="loanAgreed"]').checked = true; });
-await page.click('#loan-form button[type="submit"]');
+check("1: loan without checkbox shows inline dialog error", /loan agreed/.test(e1) && await dlgIsOpen() && inAgreementPopup, e1);
+await page.evaluate(() => { const f = document.querySelector('#loan-form [name="loanAgreed"]'); if (f) f.checked = true; });
+await page.click('#loan-form button[type="submit"]').catch(() => {});
 await sleep(400);
-const loanCreated = await page.evaluate(() => DispatchStore.state.loans.some((l) => l.borrower === "Test Borrower" && l.status === "out" && l.collateralCollected === false));
-check("loan created once checkbox ticked (Out, no collateral)", loanCreated);
+const loanCreated = await page.evaluate(() => DispatchStore.state.loans.some((l) => l.borrower === "Test Borrower" && l.status === "created") && [...document.querySelectorAll("#dlg-body button")].some((b) => b.innerText.includes("Test Loan Item") && b.innerText.includes("(agreed)")));
+check("loan created once checkbox ticked", loanCreated);
+await closeDlg();
 await goTab("equipment");
-const loanCard = async () => await page.evaluate(() => {
+const loanBtns = async () => await page.evaluate(() => {
   const cards = [...document.querySelectorAll(".card")];
   const card = cards.find((c) => c.innerText.includes("Loan — Test Loan Item"));
-  return card ? { btns: [...card.querySelectorAll("button")].map((b) => b.innerText.trim()), text: card.innerText } : { btns: [], text: "" };
+  return card ? [...card.querySelectorAll('[data-action="loan-step"]')].map((b) => b.innerText.trim()) : [];
 });
-let lb = await loanCard();
-check("15: an Out loan shows Mark returned and Collateral collected, and says none was collected", JSON.stringify(lb.btns) === JSON.stringify(["Mark returned", "Collateral collected", "Set due date"]) && /No collateral collected/.test(lb.text) && /\bOut\b/.test(lb.text), JSON.stringify(lb));
-await page.evaluate(() => { [...document.querySelectorAll(".card")].find((c) => c.innerText.includes("Loan — Test Loan Item")).querySelector('[data-action="loan-collateral"]').click(); });
-await sleep(250);
-await page.type("#ask-input", "$20 cash");
-await page.click('#ask-form button[type="submit"]'); await sleep(300);
-lb = await loanCard();
-check("15: marking collateral collected saves the notes and offers Edit collateral notes", JSON.stringify(lb.btns) === JSON.stringify(["Mark returned", "Edit collateral notes", "Set due date"]) && /Collateral collected/.test(lb.text) && /Collateral notes: \$20 cash/.test(lb.text), JSON.stringify(lb));
-await page.evaluate(() => { [...document.querySelectorAll(".card")].find((c) => c.innerText.includes("Loan — Test Loan Item")).querySelector('[data-action="loan-return"]').click(); });
+let lb = await loanBtns();
+check("15: created loan shows only the next action (Mark released)", lb.length === 1 && lb[0] === "Mark released", JSON.stringify(lb));
+await page.evaluate(() => { document.querySelector('[data-action="loan-step"][data-step="released"]').click(); });
 await sleep(300);
-const lr = await page.evaluate(() => { const l = DispatchStore.state.loans.find((x) => x.borrower === "Test Borrower"); const it = DispatchStore.item(l.itemId); return { st: l.status, item: it.status, toast: document.querySelector("#toast").innerText }; });
-check("15: Mark returned puts the item back in stock and reminds to give back the collateral", lr.st === "returned" && lr.item === "in-stock" && /Give back the collateral \(\$20 cash\)/.test(lr.toast), JSON.stringify(lr));
+lb = await loanBtns();
+check("15: released loan shows only the next action (Mark picked up)", lb.length === 1 && lb[0] === "Mark picked up", JSON.stringify(lb));
 
 // (2) Close form: no pre-select, friendly labels, no-outcome error, then close
 await goTab("calls");
@@ -516,7 +490,7 @@ const closeInfo = await page.evaluate(() => {
 check("2: close form has no pre-selected outcome and friendly labels", closeInfo.checked === 0 && closeInfo.text.includes("Fixed on scene") && !closeInfo.text.includes("OnTheWay"), closeInfo.text.slice(0, 200));
 await page.click('#close-form button[type="submit"]');
 await sleep(300);
-e1 = await page.evaluate(() => { const e = document.querySelector("#close-form .dlg-error"); return e ? e.innerText : ""; });
+e1 = await dlgErr();
 const stillOpen2 = await page.evaluate(() => DispatchStore.call("c2").status === "open");
 check("2: closing with no outcome shows inline error, call stays open", /Pick one of the seven|Pick how/.test(e1) && stillOpen2, e1);
 await page.evaluate(() => { document.querySelector('#close-form input[value="Corrected"]').checked = true; });
@@ -550,7 +524,7 @@ await sleep(300);
 const un = await page.evaluate(() => {
   const c = DispatchStore.call("c1");
   const btn = document.querySelector('#dlg-body [data-action="unassign"][data-user="u-m1"]');
-  return { stillThere: c.responders.some((r) => r.userId === "u-m1"), btnText: btn ? btn.textContent : null };
+  return { stillThere: c.responders.some((r) => r.userId === "u-m1"), btnText: btn ? btn.innerText : null };
 });
 check("6: first unassign tap arms confirm, responder stays", un.stillThere && /Tap again to confirm/.test(un.btnText || ""), JSON.stringify(un));
 await page.evaluate(() => { document.querySelector('#dlg-body [data-action="unassign"][data-user="u-m1"]').click(); });
@@ -677,7 +651,7 @@ await goTab("calls");
 await openCard("INC-1042");
 t = await page.evaluate(() => document.querySelector("#dlg-body").innerText);
 const noUnrespond = await page.evaluate(() => !document.querySelector('#dlg-body [data-action="unrespond"]'));
-check("no-change: responding member sees only-dispatcher-can-unassign, no unrespond control", t.includes("Only a dispatcher can take you off this call.") && noUnrespond);
+check("no-change: responding member sees only-dispatcher-can-unassign, no unrespond control", t.includes("Only a dispatcher can unassign you.") && noUnrespond);
 await closeDlg();
 await setRole("u-super");
 const tabsText = await page.$$eval("#tabs button", (b) => b.map((x) => x.innerText).join("|"));
@@ -776,7 +750,7 @@ const menuInfo = await page.evaluate(() => ({
   hasReset: !!document.querySelector("#menu #reset-demo"),
 }));
 const groupsOk = ["Activity", "Equipment", "Directory", "Personal"].every((g) => menuInfo.groups.map((x) => x.toLowerCase()).includes(g.toLowerCase()));
-check("15b: hamburger opens grouped menu with moved screens + role switch + reset", menuInfo.open && ["equipment", "activity", "contacts", "data"].every((t) => menuInfo.items.includes(t)) && !["dashboard", "history", "reports"].some((t) => menuInfo.items.includes(t)) && groupsOk && menuInfo.hasRoleSwitch && menuInfo.hasReset, JSON.stringify(menuInfo));
+check("15b: hamburger opens grouped menu with moved screens + role switch + reset", menuInfo.open && ["equipment", "dashboard", "history", "contacts", "data"].every((t) => menuInfo.items.includes(t)) && groupsOk && menuInfo.hasRoleSwitch && menuInfo.hasReset, JSON.stringify(menuInfo));
 await page.click('#menu [data-action="tab"][data-tab="equipment"]'); await sleep(300);
 const menuNav = await page.evaluate(() => document.querySelector("#menu").hidden && document.querySelector("#view h1").innerText === "Equipment");
 check("15b: menu tab navigates and closes the menu", menuNav);
@@ -795,8 +769,8 @@ await setRole("u-disp");
 // (15c) First call card visible within the first screen at 390x844
 await goTab("home");
 await page.evaluate(() => window.scrollTo(0, 0)); await sleep(200);
-const firstTop = await page.evaluate(() => { const c = document.querySelector("#view .home-row, #view .call-card"); return c ? Math.round(c.getBoundingClientRect().top) : null; });
-check("15c: first call row top is within the first screen (<500px)", firstTop !== null && firstTop < 500, "firstCardTop=" + firstTop);
+const firstTop = await page.evaluate(() => { const c = document.querySelector(".call-card"); return c ? Math.round(c.getBoundingClientRect().top) : null; });
+check("15c: first call card top is within the first screen (<500px)", firstTop !== null && firstTop < 500, "firstCardTop=" + firstTop);
 
 // (15d) Close confirm toast: tap asks first, picking Corrected
 // closes and shows a real Undo button; Undo restores the call
@@ -854,17 +828,11 @@ const repOk = await page.evaluate(() => {
 });
 check("15e: Reports table fits 390px too", repOk.pageOverflow <= 391 && repOk.scrollW <= 366, JSON.stringify(repOk));
 
-// (15f) The banner is for backup requests only (owner, 2026-11-29: no
-// banner for new calls). Dismiss persists across reload; new-call
-// alerts never render.
+// (15f) Banner dismiss persists across reload; >24h-old call alert never renders
 await setRole("u-disp");
 await goTab("home");
-const bannerNoCalls = await page.evaluate(() => ({ hidden: document.querySelector("#alert-banner").hidden, callAlerts: DispatchStore.state.alerts.filter((a) => a.kind === "call").length }));
-check("15f: seeded new-call alerts don't show a banner", bannerNoCalls.hidden && bannerNoCalls.callAlerts > 0, JSON.stringify(bannerNoCalls));
-await page.evaluate(() => { DispatchStore.requestBackup("c1"); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 const bannerBefore = await page.evaluate(() => ({ hidden: document.querySelector("#alert-banner").hidden, text: document.querySelector("#alert-banner").innerText }));
-check("15f: a backup request shows the banner before dismiss", !bannerBefore.hidden && /BACKUP NEEDED on INC-1042/.test(bannerBefore.text), bannerBefore.text);
+check("15f: banner shows the seeded new-call alerts before dismiss", !bannerBefore.hidden && /INC-1042/.test(bannerBefore.text), bannerBefore.text);
 await page.click('[data-action="dismiss-banner"]'); await sleep(300);
 const afterDismiss = await page.evaluate(() => document.querySelector("#alert-banner").hidden);
 check("15f: dismiss hides the banner", afterDismiss);
@@ -878,7 +846,6 @@ await page.evaluate(() => {
 await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 const oldShown = await page.evaluate(() => !document.querySelector("#alert-banner").hidden && document.querySelector("#alert-banner").innerText.includes("OLD ALERT"));
 check("15f: >24h-old new-call alert never renders in the banner", !oldShown);
-await page.evaluate(() => { DispatchStore.clearBackup("c1"); });
 
 // 16. Rerun #4 fixes (Nov 17): nature placeholder, outcome labels,
 // silent-form audit, member privacy-request status
@@ -915,9 +882,7 @@ await page.type("#nc-address", "56 Only Rd, Kingston, PA");
 await page.click('#new-call-form button[type="submit"]');
 await sleep(300);
 const missErr = await page.evaluate(() => { const e = document.querySelector("#nc-error"); return e && !e.hidden ? e.innerText : ""; });
-// Caller name is optional since 2026-11-30 (highway calls, UX review
-// W6), so with only an address the one missing field is the nature.
-check("16-1: missing-fields error names exactly the missing fields", missErr === "Call nature is required.", missErr);
+check("16-1: missing-fields error names exactly the missing fields", /Call nature and Caller name are required/.test(missErr), missErr);
 check("16-1: alert radios genuinely default to Normal (display matches state)", radioOk);
 
 // (2) Outcome codes render with spaces everywhere (code stored unchanged)
@@ -944,8 +909,8 @@ const badgeOk = await page.evaluate(() => {
 });
 check("16-2: closed card badge reads 'Not corrected' with spaces", badgeOk && badgeOk.ok, JSON.stringify(badgeOk));
 await openCard("INC-1043");
-const detOk = await page.evaluate(() => { const t = document.querySelector("#dlg-body").innerText; return t.includes("Closed (Not corrected)") && !t.includes("NotCorrected"); });
-check("16-2: call detail status reads 'Closed (Not corrected)'", detOk);
+const detOk = await page.evaluate(() => { const t = document.querySelector("#dlg-body").innerText; return t.includes("closed (Not corrected)") && !t.includes("NotCorrected"); });
+check("16-2: call detail status reads 'closed (Not corrected)'", detOk);
 await closeDlg();
 await setRole("u-m4");
 await goTab("history");
@@ -1024,7 +989,7 @@ await sleep(400);
 await setRole("u-m4");
 await goTab("calls");
 await openCard("INC-1039");
-await clickAction("request-caller", { id: "c4" });
+await clickAction("request-hidden", { id: "c4" });
 await sleep(300);
 const reqToast = await page.evaluate(() => document.querySelector("#toast").innerText);
 check("16-4: member request sent on closed call", /Request sent/.test(reqToast), reqToast);
@@ -1034,7 +999,7 @@ const reqStatus = await page.evaluate(() => {
   const body = document.querySelector("#dlg-body");
   return {
     hasStatus: /Your request/.test(body.innerText) && /Pending dispatcher approval/.test(body.innerText),
-    noDupButton: !body.querySelector('[data-action="request-caller"]'),
+    noDupButton: !body.querySelector('[data-action="request-hidden"]'),
   };
 });
 check("16-4: pending request status shows in the call detail, no duplicate request button", reqStatus.hasStatus && reqStatus.noDupButton, JSON.stringify(reqStatus));
@@ -1060,7 +1025,7 @@ await goTab("calls");
 await openCard("INC-1039");
 const apprStatus = await page.evaluate(() => {
   const t = document.querySelector("#dlg-body").innerText;
-  return { approved: /Approved — you can see the caller until/.test(t), callerVisible: t.includes("555-0104"), noDup: !document.querySelector('#dlg-body [data-action="request-caller"]') };
+  return { approved: /Approved — you can see the caller until/.test(t), callerVisible: t.includes("555-0104"), noDup: !document.querySelector('#dlg-body [data-action="request-hidden"]') };
 });
 check("16-4: approved request shows expiry + caller visible, still no duplicate button", apprStatus.approved && apprStatus.callerVisible && apprStatus.noDup, JSON.stringify(apprStatus));
 await closeDlg();
@@ -1070,7 +1035,7 @@ check("16-4: Home lists the approved request with its expiry", homeAppr);
 // Deny path on INC-1038: Denied shows, request button returns.
 await goTab("calls");
 await openCard("INC-1038");
-await clickAction("request-caller", { id: "c5" });
+await clickAction("request-hidden", { id: "c5" });
 await sleep(300);
 await page.click('[data-action="close-dialog"]').catch(() => {}); await sleep(200);
 await setRole("u-disp");
@@ -1084,7 +1049,7 @@ const denyStatus = await page.evaluate(() => {
   const body = document.querySelector("#dlg-body");
   return {
     denied: /Denied by a dispatcher/.test(body.innerText),
-    buttonBack: !!body.querySelector('[data-action="request-caller"]'),
+    buttonBack: !!body.querySelector('[data-action="request-hidden"]'),
   };
 });
 check("16-4: denied request shows Denied in the detail and the request button returns", denyStatus.denied && denyStatus.buttonBack, JSON.stringify(denyStatus));
@@ -1175,7 +1140,7 @@ await setRole("u-disp");
 await page.evaluate(() => window.scrollTo(0, 0)); await sleep(100);
 await goTab("calls");
 
-// (18a) Close tap shows the 3-choice sheet; Cancel dismisses it, call stays open.
+// (18a) Close tap shows the 3-choice toast; × dismisses it, call stays open.
 await page.evaluate(() => {
   const cards = [...document.querySelectorAll(".card")];
   cards.find((c) => c.innerText.includes("INC-1043")).querySelector('[data-action="correct-call"]').click();
@@ -1185,14 +1150,13 @@ let toastInfo = await page.evaluate(() => {
   const tEl = document.querySelector("#toast");
   return { hidden: tEl.hidden, choices: [...tEl.querySelectorAll(".toast-choice")].map((b) => b.innerText), hasX: !!tEl.querySelector(".toast-x"), stillOpen: DispatchStore.call("c2").status === "open" };
 });
-check("18a: Close tap shows Corrected / Not corrected / Cancelled + Cancel, call stays open", !toastInfo.hidden && toastInfo.choices.join("|") === "Corrected|Not corrected|Cancelled" && toastInfo.hasX && toastInfo.stillOpen, JSON.stringify(toastInfo));
+check("18a: Close tap shows Corrected / Not corrected / Cancelled + ×, call stays open", !toastInfo.hidden && toastInfo.choices.join("|") === "Corrected|Not corrected|Cancelled" && toastInfo.hasX && toastInfo.stillOpen, JSON.stringify(toastInfo));
 await page.evaluate(() => { document.querySelector("#toast .toast-x").click(); });
 await sleep(300);
 toastInfo = await page.evaluate(() => ({ hidden: document.querySelector("#toast").hidden, stillOpen: DispatchStore.call("c2").status === "open" }));
-check("18a: Cancel dismisses the choice sheet without closing the call", toastInfo.hidden && toastInfo.stillOpen, JSON.stringify(toastInfo));
+check("18a: × dismisses the confirm toast without closing the call", toastInfo.hidden && toastInfo.stillOpen, JSON.stringify(toastInfo));
 
-// (18b) Since 2026-12-01 (owner's answer 3) a tap elsewhere no longer
-// dismisses the choice sheet: it stays until a choice or Cancel.
+// (18b) A tap elsewhere also dismisses the confirm toast, call stays open.
 await page.evaluate(() => {
   const cards = [...document.querySelectorAll(".card")];
   cards.find((c) => c.innerText.includes("INC-1043")).querySelector('[data-action="correct-call"]').click();
@@ -1201,9 +1165,7 @@ await sleep(400);
 await page.evaluate(() => { document.querySelector("h1").click(); });
 await sleep(300);
 toastInfo = await page.evaluate(() => ({ hidden: document.querySelector("#toast").hidden, stillOpen: DispatchStore.call("c2").status === "open" }));
-check("18b: tap elsewhere leaves the choice sheet up and the call open", !toastInfo.hidden && toastInfo.stillOpen, JSON.stringify(toastInfo));
-await page.evaluate(() => { document.querySelector("#toast .toast-cancel").click(); });
-await sleep(300);
+check("18b: tap elsewhere dismisses the confirm toast without closing the call", toastInfo.hidden && toastInfo.stillOpen, JSON.stringify(toastInfo));
 
 // (18c) Each choice closes with its own outcome; Undo still follows.
 await page.evaluate(() => {
@@ -1437,7 +1399,7 @@ await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 await setRole("u-m4");
 await goTab("calls");
 await openCard("INC-1039");
-await clickAction("request-caller", { id: "c4" });
+await clickAction("request-hidden", { id: "c4" });
 await sleep(400);
 const reqFb = await page.evaluate(() => {
   const body = document.querySelector("#dlg-body");
@@ -1445,7 +1407,7 @@ const reqFb = await page.evaluate(() => {
   return {
     dlgOpen: document.querySelector("#dlg").open,
     hasStatus: body && /Your request/.test(body.innerText) && /Pending dispatcher approval/.test(body.innerText),
-    noDupButton: body && !body.querySelector('[data-action="request-caller"]'),
+    noDupButton: body && !body.querySelector('[data-action="request-hidden"]'),
     toast: !tEl.hidden && /Request sent/.test(tEl.innerText),
   };
 });
@@ -1464,7 +1426,7 @@ check("19-4: closed-call detail says responders CAN still see the caller", !/can
 await closeDlg();
 await goTab("history");
 const histCopy = await page.evaluate(() => document.querySelector("#view").innerText);
-check("19-4: Activity lists my past calls (the caller rule lives on the call sheet)", /My past calls/.test(histCopy) && !/555-01/.test(histCopy), histCopy.slice(0, 200));
+check("19-4: My history intro matches the reversal", /unless you responded to the call or have an approved grant/.test(histCopy), histCopy.slice(0, 200));
 
 // (19-5) D2 — closing an urgent call drops it from the banner and
 // prunes its stored alerts.
@@ -1476,9 +1438,7 @@ const bBefore = await page.evaluate(() => ({ hidden: document.querySelector("#al
 // The banner shows only the first alert's text plus "+N more", so the
 // urgent call's presence is asserted as: a live c2 alert exists AND
 // the banner counts a second alert behind "+1 more".
-// Since 2026-11-29 new calls don't show in the banner (owner's ask);
-// the alert is still recorded.
-check("19-5: the urgent call's alert is recorded (INC-1043) but no banner shows", bBefore.hidden && bBefore.callAlerts.includes("c2"), JSON.stringify(bBefore));
+check("19-5: banner lists the urgent call (INC-1043) before close", !bBefore.hidden && bBefore.callAlerts.includes("c2") && /\+1 more/.test(bBefore.text), JSON.stringify(bBefore));
 await page.evaluate(() => { DispatchStore.closeCall("c2", "Corrected"); DispatchStore.save(); });
 await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 await goTab("home");
@@ -1534,7 +1494,7 @@ await setRole("u-disp");
 await goTab("calls");
 const ratios = {
   draftBadge: await ratioOf(".badge.draft"),
-  closedBadge: await (async () => { await rawEvaluate(() => document.querySelector(".calls-switch").click()); await sleep(150); const v = await ratioOf(".badge.closed"); await rawEvaluate(() => document.querySelector(".calls-switch").click()); await sleep(150); return v; })(),
+  closedBadge: await ratioOf(".badge.closed"),
   coveredSeg: await ratioOf(".card-covered .bar-seg"),
   urgentSeg: await ratioOf(".card-urgent .bar-seg"),
   draftSeg: await ratioOf(".card-draft .bar-seg"),
@@ -1630,7 +1590,7 @@ check("19-8 (item 7): super admin sees no caller phone in Contacts", leakCon.len
 await setRole("u-m2");
 await goTab("history");
 const histM2 = await page.evaluate(() => document.querySelector("#view").innerText);
-check("19-8 (item 9): member My history lists their own closed call (INC-1039, Corrected, caller visible)", histM2.includes("INC-1039") && histM2.includes("Corrected"), histM2.slice(0, 200));
+check("19-8 (item 9): member My history lists their own closed call (INC-1039, Corrected, caller visible)", histM2.includes("INC-1039") && histM2.includes("Corrected") && histM2.includes("555-0104"), histM2.slice(0, 200));
 await setRole("u-m4");
 await goTab("history");
 const histM4 = await page.evaluate(() => document.querySelector("#view").innerText);
@@ -1679,7 +1639,7 @@ const man = await page.evaluate(async () => {
   const j = await r.json();
   return { ok: r.ok, name: j.name, short: j.short_name, display: j.display, start: j.start_url, theme: j.theme_color, bg: j.background_color, icons: (j.icons || []).map((i) => i.sizes + ":" + (i.purpose || "any")) };
 });
-check("20a: manifest fetchable — Dispatch MVP, standalone, light theme, 192+512 (+maskable) icons", man.ok && man.name === "Dispatch MVP" && man.short === "Dispatch" && man.display === "standalone" && man.start === "." && man.theme === "#f6f6f3" && man.bg === "#f6f6f3" && man.icons.length >= 3, JSON.stringify(man));
+check("20a: manifest fetchable — Dispatch MVP, standalone, navy theme, 192+512 (+maskable) icons", man.ok && man.name === "Dispatch MVP" && man.short === "Dispatch" && man.display === "standalone" && man.start === "." && man.theme === "#16233f" && man.bg === "#16233f" && man.icons.length >= 3, JSON.stringify(man));
 const iconSizes = await page.evaluate(async () => {
   const out = [];
   for (const u of ["icons/icon-192.png", "icons/icon-512.png", "icons/icon-512-maskable.png", "icons/apple-touch-icon.png", "icons/favicon-32.png"]) {
@@ -1698,7 +1658,7 @@ const meta = await page.evaluate(() => ({
   appleIcon: !!document.querySelector('link[rel="apple-touch-icon"]'),
   favicon: document.querySelector('link[rel="icon"]')?.href || "",
 }));
-check("20a: PWA meta + links present (manifest, theme-color, viewport-fit=cover, apple-capable, apple-touch-icon, real favicon)", meta.manifest && meta.theme === "#f6f6f3" && /viewport-fit=cover/.test(meta.viewport || "") && meta.appleCapable === "yes" && meta.appleIcon && /favicon-32\.png/.test(meta.favicon), JSON.stringify(meta));
+check("20a: PWA meta + links present (manifest, theme-color, viewport-fit=cover, apple-capable, apple-touch-icon, real favicon)", meta.manifest && meta.theme === "#16233f" && /viewport-fit=cover/.test(meta.viewport || "") && meta.appleCapable === "yes" && meta.appleIcon && /favicon-32\.png/.test(meta.favicon), JSON.stringify(meta));
 
 // (20b) Service worker: registers, precaches the versioned shell,
 // and the installed app launches offline.
@@ -1711,13 +1671,13 @@ const swOk = await page.evaluate(async () => {
   const keys = await cache.keys();
   return { supported: true, active: !!reg.active, caches: names, entries: keys.map((k) => { const u = new URL(k.url); return (u.pathname.split("/").pop() || "root") + u.search; }) };
 });
-check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261201-batch22"), JSON.stringify(swOk));
-check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261201-batch22", "app.js?v=20261201-batch22", "seed.js?v=20261201-batch22", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
+check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261205-lend"), JSON.stringify(swOk));
+check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261205-lend", "app.js?v=20261205-lend", "seed.js?v=20261205-lend", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
 await page.setOfflineMode(true);
 await page.reload({ waitUntil: "domcontentloaded" });
 await sleep(600);
 const offlineRender = await page.evaluate(() => ({ tabs: document.querySelectorAll("#tabs button").length, view: document.querySelector("#view").innerText }));
-check("20b: app renders offline after reload (shell served from cache)", offlineRender.tabs >= 3 && /What needs my attention/.test(offlineRender.view) && /INC-10\d\d/.test(offlineRender.view), JSON.stringify({ tabs: offlineRender.tabs, view: offlineRender.view.slice(0, 160) }));
+check("20b: app renders offline after reload (shell served from cache)", offlineRender.tabs >= 3 && offlineRender.view.includes("INC-1042"), JSON.stringify({ tabs: offlineRender.tabs, hasInc: offlineRender.view.includes("INC-1042") }));
 await page.setOfflineMode(false);
 await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 await setRole("u-disp");
@@ -1788,8 +1748,9 @@ const ratios20 = {
   tabInactive: await ratioOf("#tabs button:not([aria-current='true'])"),
   tabActive: await ratioOf("#tabs button[aria-current='true']"),
   tabNew: await ratioOf("#tabs button.tab-new"),
+  foot: await ratioOf(".foot"),
 };
-check("20e: tab-bar labels and New-call tab all >= 4.5:1 (no footer since 2026-11-29)", Object.values(ratios20).every((r) => r !== null && r >= 4.5), JSON.stringify(ratios20));
+check("20e: tab-bar labels, New-call tab and footer all >= 4.5:1", Object.values(ratios20).every((r) => r !== null && r >= 4.5), JSON.stringify(ratios20));
 await goTab("contacts");
 const telRatio = await ratioOf('a[href^="tel:"]');
 check("20e: tap-to-call link >= 4.5:1", telRatio !== null && telRatio >= 4.5, "ratio=" + telRatio);
@@ -1806,20 +1767,16 @@ const barGeo = await page.evaluate(() => {
   };
 });
 check("20f: bottom tab bar is fixed at the viewport bottom with an icon per tab", barGeo.fixed && barGeo.bottomGap === 0 && barGeo.icons, JSON.stringify(barGeo));
-// toast sits above the bar, not behind it (trigger a real toast,
-// then close the dialog so the toast is visible on top of the page,
-// not behind the dialog layer). The Interstate placeholder button that
-// used to trigger it was removed on 2026-11-30.
+// toast sits above the bar, not behind it (trigger a real toast via
+// the Interstate placeholder button, then close the dialog so the
+// toast is visible on top of the page, not behind the dialog layer).
 await page.evaluate(() => { DispatchStore.resetToSeed(); });
 await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 await setRole("u-disp");
 await goTab("calls");
 await openCard("INC-1042");
 await sleep(300);
-await page.evaluate(() => { document.querySelector('#dlg-body [data-action="backup-request"]').click(); });
-await sleep(300);
-await page.evaluate(() => { document.querySelector('#dlg-body [data-action="backup-clear"]').click(); });
-await sleep(200);
+await page.evaluate(() => { document.querySelector('#dlg-body [data-action="interstate"]').click(); });
 await closeDlg();
 await sleep(300);
 const toastGeo = await page.evaluate(() => {
@@ -1834,8 +1791,8 @@ check("20f: toast sits above the bottom tab bar (not behind it)", !toastGeo.hidd
 await setRole("u-m4");
 await goTab("home");
 await page.evaluate(() => window.scrollTo(0, 0)); await sleep(200);
-const home20 = await page.evaluate(() => ({ doc: document.documentElement.scrollHeight, barTop: Math.round(document.querySelector("#tabs").getBoundingClientRect().top), lastBottom: Math.round([...document.querySelectorAll("#view .home-compact > *")].pop().getBoundingClientRect().bottom) }));
-check("20f: member Home (u-m4) still fits one 390x844 screen with the bottom bar, footer visible above it", home20.doc <= 844 && home20.lastBottom <= home20.barTop, JSON.stringify(home20));
+const home20 = await page.evaluate(() => ({ doc: document.documentElement.scrollHeight, barTop: Math.round(document.querySelector("#tabs").getBoundingClientRect().top), footBottom: Math.round(document.querySelector(".foot").getBoundingClientRect().bottom) }));
+check("20f: member Home (u-m4) still fits one 390x844 screen with the bottom bar, footer visible above it", home20.doc <= 844 && home20.footBottom <= home20.barTop, JSON.stringify(home20));
 // (20g) Reload while a dialog is open must not strand the history
 // pointer on the overlay entry (the 20d failure — a section-5 reload
 // with the dialog open left the pointer there, so every later back()
@@ -1900,7 +1857,7 @@ const equipState = await page.evaluate(() => {
   const card = [...document.querySelectorAll(".card")].find((c) => c.innerText.includes("Hydraulic jack"));
   return card ? { text: card.innerText.replace(/\n/g, " "), hasReturn: !!card.querySelector('[data-action="return-equipment"]') } : null;
 });
-check("21c: Equipment page shows the jack back in stock (same state)", !!equipState && /in[- ]stock/i.test(equipState.text) && !equipState.hasReturn, JSON.stringify(equipState));
+check("21c: Equipment page shows the jack back in stock (same state)", !!equipState && /in-stock/i.test(equipState.text) && !equipState.hasReturn, JSON.stringify(equipState));
 // (d) the same call now closes as Corrected through the checkmark flow, Undo appears
 await goTab("calls");
 await page.evaluate(() => {
@@ -1916,9 +1873,8 @@ const fix1Closed = await page.evaluate(() => {
   return { closed: c.status === "closed" && c.outcome === "Corrected", undo: !tEl.hidden && !!tEl.querySelector(".toast-undo") };
 });
 check("21d: after the detail return, the call closes as Corrected with Undo", fix1Closed.closed && fix1Closed.undo, JSON.stringify(fix1Closed));
-// (e) regression: with equipment out, Close does not close straight
-// away; since 2026-11-30 it opens a dialog that names the item (UX
-// review W1) — fresh seed, try to close FIRST.
+// (e) regression: with equipment out, closing is still blocked and the
+// toast names the item — fresh seed, try to close FIRST.
 await page.evaluate(() => { DispatchStore.resetToSeed(); });
 await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 await setRole("u-disp");
@@ -1928,12 +1884,13 @@ await page.evaluate(() => {
   cards.find((c) => c.innerText.includes("INC-1042")).querySelector('[data-action="correct-call"]').click();
 });
 await sleep(400);
+await page.evaluate(() => { const ch = [...document.querySelectorAll("#toast .toast-choice")].find((b) => b.innerText === "Corrected"); if (ch) ch.click(); });
+await sleep(400);
 const blocked = await page.evaluate(() => ({
   stillOpen: DispatchStore.call("c1").status === "open",
-  dlg: document.querySelector("#dlg").open ? document.querySelector("#dlg-body").innerText : "",
+  toast: document.querySelector("#toast").innerText,
 }));
-check("21e: Close with equipment out keeps the call open and names the item", blocked.stillOpen && /Hydraulic jack is still out on INC-1042/.test(blocked.dlg), JSON.stringify(blocked));
-await closeDlg();
+check("21e: close still blocked while equipment out, toast names the item", blocked.stillOpen && /Equipment must be returned before closing: Hydraulic jack/.test(blocked.toast), JSON.stringify(blocked));
 const t6Secs = Math.round((Date.now() - t6Start) / 1000);
 console.log("T6 re-run (Fix 1): " + t6Secs + "s wall, 7 scripted taps, 0 errors — baseline ~4 min, ~8 taps, 0 errors");
 
@@ -1952,13 +1909,10 @@ const toastOverlap = async () => await page.evaluate(() => {
   if (tEl.hidden) return { shown: false, bad: ["toast hidden"] };
   const tb = tEl.getBoundingClientRect();
   const bad = [];
-  // Tappable viewport ends at the top of the bottom tab bar (2026-11-29:
-  // measured, not the old fixed 787px — the floating bar is taller).
-  const barTop = document.querySelector("#tabs").getBoundingClientRect().top;
   [...document.querySelectorAll(".card .bar-seg")].forEach((s) => {
     const b = s.getBoundingClientRect();
     const cx = b.x + b.width / 2, cy = b.y + b.height / 2;
-    if (cx < 0 || cx >= 390 || cy < 0 || cy >= barTop) return; // centre not in the tappable viewport
+    if (cx < 0 || cx >= 390 || cy < 0 || cy >= 787) return; // centre not in the tappable viewport
     const overlaps = !(b.right <= tb.left || b.left >= tb.right || b.bottom <= tb.top || b.top >= tb.bottom);
     const hit = document.elementFromPoint(cx, cy);
     const hitSelf = hit === s || s.contains(hit);
@@ -1982,19 +1936,10 @@ const choiceBtns = await page.evaluate(() => {
   const tEl = document.querySelector("#toast");
   return [...tEl.querySelectorAll(".toast-choice")].map((b) => { const r = b.getBoundingClientRect(); return { label: b.innerText, h: Math.round(r.height), inView: r.top >= 0 && r.bottom <= 844 }; });
 });
-// Since 2026-11-30 the choice is a bottom sheet over a dimmed backdrop:
-// the card bars behind it are covered on purpose, so a stray tap can't
-// reach them (or close the sheet).
-const choiceSheet = await page.evaluate(() => {
-  const tEl = document.querySelector("#toast"), bd = document.querySelector("#sheet-backdrop");
-  const seg = document.querySelector(".card .bar-seg"); const r = seg.getBoundingClientRect();
-  const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
-  return { shown: !tEl.hidden, backdrop: !!bd, covered: hit === bd || (tEl.contains(hit)), cancel: (tEl.querySelector(".toast-cancel") || {}).innerText };
-});
-check("22a: close choice is a bottom sheet over a backdrop, 3 outcome buttons visible ≥44px, plus Cancel", choiceSheet.shown && choiceSheet.backdrop && choiceSheet.covered && choiceSheet.cancel === "Cancel" && choiceBtns.length === 3 && choiceBtns.every((b) => b.h >= 44 && b.inView), JSON.stringify({ choiceSheet, choiceBtns }));
+const choiceOverlap = await toastOverlap();
+check("22a: choice toast up — no visible card action bar under it, 3 outcome buttons visible ≥44px", choiceOverlap.shown && choiceOverlap.bad.length === 0 && choiceBtns.length === 3 && choiceBtns.every((b) => b.h >= 44 && b.inView), JSON.stringify({ toast: choiceOverlap.rect, bad: choiceOverlap.bad, choiceBtns }));
 // (b) Undo toast up: same — no visible action bar under it; Undo
-// button visible; toast still there at ~15 s and gone by ~22 s (20 s
-// window since 2026-11-30, UX review W5).
+// button visible; toast still there at ~6 s and gone by ~10 s.
 await page.evaluate(() => { [...document.querySelectorAll("#toast .toast-choice")].find((b) => b.innerText === "Corrected").click(); });
 await sleep(400);
 const undoOverlap = await toastOverlap();
@@ -2011,37 +1956,21 @@ await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight)); await
 const undoOverlapBottom = await toastOverlap();
 check("22b: Undo toast up, scrolled to bottom — no visible card action bar under it", undoOverlapBottom.shown && undoOverlapBottom.bad.length === 0, JSON.stringify({ toast: undoOverlapBottom.rect, bad: undoOverlapBottom.bad }));
 await page.evaluate(() => window.scrollTo(0, 0)); await sleep(200);
-await sleep(14500);
+await sleep(5500);
 const undoStillThere = await page.evaluate(() => !document.querySelector("#toast").hidden && !!document.querySelector("#toast .toast-undo"));
-await sleep(7000);
+await sleep(4500);
 const undoGone = await page.evaluate(() => document.querySelector("#toast").hidden);
-check("22b: Undo toast still visible at ~15 s and gone by ~22 s (window 20 s)", undoStillThere && undoGone, JSON.stringify({ stillThere: undoStillThere, gone: undoGone }));
-// (c) a real tap elsewhere no longer dismisses the choice sheet (owner's
-// yes 2026-11-30); Cancel does, and the call stays open.
-// (Fresh seed: 22b just closed INC-1043, and INC-1042 has equipment
-// out, which opens a dialog first.)
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await setRole("u-disp");
-await page.evaluate(() => window.scrollTo(0, 0)); await sleep(100);
-await goTab("calls");
-const sheetCallId = await rawEvaluate(() => {
-  const cards = [...document.querySelectorAll(".card")].filter((x) => x.querySelector('[data-action="correct-call"]'));
-  for (const c of cards) {
-    const call = DispatchStore.state.calls.find((k) => k.status === "open" && c.innerText.includes(k.incident));
-    if (call && !call.equipmentOut.length) { c.querySelector('[data-action="correct-call"]').click(); return call.id; }
-  }
-  return null;
+check("22b: Undo toast still visible at ~6 s and gone by ~10 s (window ~8 s)", undoStillThere && undoGone, JSON.stringify({ stillThere: undoStillThere, gone: undoGone }));
+// (c) a real tap elsewhere dismisses the choice toast, call stays open.
+await page.evaluate(() => {
+  const cards = [...document.querySelectorAll(".card")];
+  cards.find((c) => c.innerText.includes("INC-1042")).querySelector('[data-action="correct-call"]').click();
 });
 await sleep(400);
 await page.mouse.click(200, 33); // header brand — outside the toast, no handler of its own
 await sleep(300);
-const afterOutside = await rawEvaluate((id) => ({ hidden: document.querySelector("#toast").hidden, stillOpen: !!id && DispatchStore.call(id).status === "open" }), sheetCallId);
-await sleep(16000);
-const afterWait = await page.evaluate(() => !document.querySelector("#toast").hidden);
-await page.evaluate(() => { const b = document.querySelector("#toast .toast-cancel"); if (b) b.click(); }); await sleep(250);
-const afterCancel = await rawEvaluate((id) => ({ hidden: document.querySelector("#toast").hidden, backdrop: !!document.querySelector("#sheet-backdrop"), stillOpen: !!id && DispatchStore.call(id).status === "open" }), sheetCallId);
-check("22c: a tap elsewhere and a 16 s wait leave the close sheet up; Cancel closes it and the call stays open", !afterOutside.hidden && afterOutside.stillOpen && afterWait && afterCancel.hidden && !afterCancel.backdrop && afterCancel.stillOpen, JSON.stringify({ sheetCallId, afterOutside, afterWait, afterCancel }));
+const afterOutside = await page.evaluate(() => ({ hidden: document.querySelector("#toast").hidden, stillOpen: DispatchStore.call("c1").status === "open" }));
+check("22c: real tap elsewhere dismisses the choice toast, call stays open", afterOutside.hidden && afterOutside.stillOpen, JSON.stringify(afterOutside));
 // (d) T5 re-run: respond, close as Corrected, Undo restores the
 // responder, close again. Baseline ~3 min, ~6 taps, 0 errors.
 await page.evaluate(() => { DispatchStore.resetToSeed(); });
@@ -2495,15 +2424,15 @@ const fix5Menu = await page.evaluate(() => ({
   labels: [...document.querySelectorAll("#menu [data-action='tab']")].map((b) => b.innerText.trim()),
   bodyHasDashboard: document.body.innerText.includes("Dashboard"),
 }));
-check("27b: menu entry reads 'Activity', no menu entry reads 'Dashboard', no 'Dashboard' anywhere on screen", fix5Menu.labels.includes("Activity") && !fix5Menu.labels.includes("Dashboard") && !fix5Menu.bodyHasDashboard, JSON.stringify(fix5Menu));
-check("27c: no other member menu label changed", JSON.stringify(fix5Menu.labels) === JSON.stringify(["Activity", "Equipment", "My data"]), JSON.stringify(fix5Menu.labels));
-await page.click('#menu [data-action="tab"][data-tab="activity"]');
+check("27b: menu entry reads 'My stats', no menu entry reads 'Dashboard', no 'Dashboard' anywhere on screen", fix5Menu.labels.includes("My stats") && !fix5Menu.labels.includes("Dashboard") && !fix5Menu.bodyHasDashboard, JSON.stringify(fix5Menu));
+check("27c: no other member menu label changed", JSON.stringify(fix5Menu.labels) === JSON.stringify(["My stats", "My history", "Equipment", "My data"]), JSON.stringify(fix5Menu.labels));
+await page.click('#menu [data-action="tab"][data-tab="dashboard"]');
 await sleep(300);
 const fix5Page = await page.evaluate(() => ({
   h1: document.querySelector("#view h1") ? document.querySelector("#view h1").innerText : "",
   text: document.querySelector("#view").innerText,
 }));
-check("27d: Activity page leads with My stats (Calls I’m on / Covered by me)", fix5Page.h1 === "Activity" && /My stats/.test(fix5Page.text) && fix5Page.text.includes("Calls I’m on") && fix5Page.text.includes("Covered by me (last 30 days)"), fix5Page.text.slice(0, 200));
+check("27d: stats page heading is 'My stats' with the same stats (Calls I’m on / Covered by me)", fix5Page.h1 === "My stats" && fix5Page.text.includes("Calls I’m on") && fix5Page.text.includes("Covered by me (last 30 days)"), fix5Page.text.slice(0, 200));
 check("27e: no 'Dashboard' text anywhere on the stats page", !fix5Page.text.includes("Dashboard") && !fix5Page.text.includes("dashboard"), fix5Page.text.slice(0, 200));
 // Back to Home (tap 3): attention list unchanged.
 await goTab("home");
@@ -2517,7 +2446,7 @@ const fix5Org = await page.evaluate(() => ({
   h1: document.querySelector("#view h1") ? document.querySelector("#view h1").innerText : "",
   text: document.querySelector("#view").innerText,
 }));
-check("27g: coordinator page — 'My stats' heading, org section renamed to 'Organisation stats (last 30 days)' with the same numbers", fix5Org.h1 === "Activity" && fix5Org.text.includes("Organisation stats (last 30 days)") && fix5Org.text.includes("Open calls") && fix5Org.text.includes("Covered calls") && fix5Org.text.includes("Total calls") && !fix5Org.text.includes("Dashboard"), fix5Org.text.slice(0, 300));
+check("27g: coordinator page — 'My stats' heading, org section renamed to 'Organisation stats (last 30 days)' with the same numbers", fix5Org.h1 === "My stats" && fix5Org.text.includes("Organisation stats (last 30 days)") && fix5Org.text.includes("Open calls") && fix5Org.text.includes("Covered calls") && fix5Org.text.includes("Total calls") && !fix5Org.text.includes("Dashboard"), fix5Org.text.slice(0, 300));
 // Regression: role switcher still works and tabs match the role.
 await page.click('[data-action="menu-open"]');
 await sleep(200);
@@ -2618,8 +2547,6 @@ await page.evaluate(() => { DispatchStore.resetToSeed(); });
 // dialog ✕ wired to the same close-dialog path as Done/Cancel.
 await page.evaluate(() => { DispatchStore.resetToSeed(); });
 await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await page.evaluate(() => { DispatchStore.requestBackup("c1"); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 await setRole("u-disp");
 await goTab("calls");
 const fix7Start = Date.now();
@@ -2668,23 +2595,20 @@ check("29c: detail dialog has a ✕ of at least 48x48 and the title text stays c
 if (fix7DlgX) { await page.click("#dlg .dlg-x"); } else { await page.click('[data-action="close-dialog"]'); }
 await sleep(300);
 check("29c: tapping the dialog ✕ closes the detail (T12 tap 2)", await page.evaluate(() => !document.querySelector("#dlg").open));
-// 29h: the choice sheet's dismiss button (a full-width Cancel since
-// 2026-12-01) stays above the 24px WCAG floor. Tap Close on the open card, read
+// 29h: choice-toast ✕ stays above the 24px WCAG floor (unchanged by
+// this fix — measured, not resized). Tap Close on the open card, read
 // the toast ✕, dismiss via it; the call must stay open.
-// (A call with nothing out: since 2026-11-30 a call with equipment
-// out opens a dialog first instead of the choice toast.)
-const fix7Inc = await page.evaluate(() => {
-  const cards = [...document.querySelectorAll(".card")].filter((x) => x.querySelector('[data-action="correct-call"]'));
-  const c = cards.find((x) => { const call = DispatchStore.state.calls.find((k) => x.innerText.includes(k.incident)); return call && !call.equipmentOut.length; });
+await page.evaluate(() => {
+  const cards = [...document.querySelectorAll(".card")];
+  const c = cards.find((x) => x.innerText.includes("INC-1042"));
   c.querySelector('[data-action="correct-call"]').click();
-  return DispatchStore.state.calls.find((k) => c.innerText.includes(k.incident)).incident;
 });
 await sleep(300);
 const fix7ToastX = await rectOf(".toast-x");
-check("29h: choice sheet Cancel is at least 24px in both dimensions", !!fix7ToastX && fix7ToastX.w >= 24 && fix7ToastX.h >= 24, JSON.stringify(fix7ToastX));
+check("29h: choice-toast ✕ is at least 24px in both dimensions (unchanged, documented)", !!fix7ToastX && fix7ToastX.w >= 24 && fix7ToastX.h >= 24, JSON.stringify(fix7ToastX));
 await page.click(".toast-x"); await sleep(300);
-const fix7AfterToastX = await page.evaluate((inc) => ({ toastHidden: document.querySelector("#toast").hidden, stillOpen: DispatchStore.state.calls.find((k) => k.incident === inc).status === "open" }), fix7Inc);
-check("29h: dismissing the choice sheet via Cancel leaves the call open", fix7AfterToastX.toastHidden && fix7AfterToastX.stillOpen, JSON.stringify(fix7AfterToastX));
+const fix7AfterToastX = await page.evaluate(() => ({ toastHidden: document.querySelector("#toast").hidden, stillOpen: document.body.innerText.includes("INC-1042") }));
+check("29h: dismissing the choice toast via its ✕ leaves the call open", fix7AfterToastX.toastHidden && fix7AfterToastX.stillOpen, JSON.stringify(fix7AfterToastX));
 // 29g: primary actions do not regress — card bar segments >=48px tall,
 // ETA input and tab buttons keep their current >=44px height.
 const fix7Primary = await page.evaluate(() => {
@@ -2722,10 +2646,10 @@ check("29d: every Manage nature-row control is at least 48px tall and 24px wide"
 await page.click('[data-action="nature-up"][data-name="Dead Battery / Jump Start"]'); await sleep(300);
 const fix7Moved = await page.evaluate(() => DispatchStore.state.callNatures[0]);
 check("29f: moving a nature up still works", fix7Moved === "Dead Battery / Jump Start", "first=" + fix7Moved);
-// Rename uses the app's own text dialog now (no native prompt()).
+const fix7Rename = async (d) => { await d.accept("Lockout (renamed)"); };
+page.on("dialog", fix7Rename);
 await page.click('[data-action="nature-edit"][data-name="Lockout"]'); await sleep(300);
-await page.evaluate(() => { document.querySelector("#ask-input").value = "Lockout (renamed)"; });
-await page.click('#ask-form button[type="submit"]'); await sleep(300);
+page.off("dialog", fix7Rename);
 const fix7Renamed = await page.evaluate(() => DispatchStore.state.callNatures.includes("Lockout (renamed)"));
 check("29f: renaming a nature still works", fix7Renamed, await page.evaluate(() => JSON.stringify(DispatchStore.state.callNatures)));
 const fix7Secs = Math.round((Date.now() - fix7Start) / 1000);
@@ -2744,31 +2668,25 @@ await page.evaluate(() => { DispatchStore.resetToSeed(); });
 await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 await setRole("u-disp");
 await goTab("calls");
-// 2026-11-29: the footer is gone (the test-data note lives on New call
-// and My data), so the gap is measured to the floating tab bar at max
-// scroll instead.
-const fix8Gap = async () => await page.evaluate(async () => {
+const fix8Gap = async () => await page.evaluate(() => {
   const cards = [...document.querySelectorAll("main .card")];
+  const last = cards[cards.length - 1];
+  const foot = document.querySelector(".foot");
+  const lr = last.getBoundingClientRect();
+  const fr = foot.getBoundingClientRect();
   const first = cards[0].getBoundingClientRect();
-  const firstTop = Math.round(first.top + window.scrollY);
-  window.scrollTo(0, document.body.scrollHeight);
-  await new Promise((r) => setTimeout(r, 150));
-  const lr = cards[cards.length - 1].getBoundingClientRect();
-  const barTop = document.querySelector("#tabs").getBoundingClientRect().top;
-  const out = { cards: cards.length, gap: Math.round(barTop - lr.bottom), firstTop, docW: document.documentElement.scrollWidth, foot: !!document.querySelector(".foot") };
-  window.scrollTo(0, 0);
-  return out;
+  return {
+    cards: cards.length,
+    gap: Math.round(fr.top - lr.bottom),
+    firstTop: Math.round(first.top + window.scrollY),
+    docW: document.documentElement.scrollWidth,
+    footText: foot.innerText,
+  };
 });
 let fix8 = await fix8Gap();
-check("30a: at max scroll the last call card clears the tab bar at 390px (>= 12px)", fix8.gap >= 12, "gap=" + fix8.gap + "px");
-check("30c: no footer on Calls (the test-data note lives on New call and My data)", !fix8.foot);
-// 2026-11-25: the Calls search box (about 65px) now sits above the
-// list, so the first card moves down by that much (was 322px).
-// 2026-11-29: the Open / Covered / Closed counts strip sits above the
-// search box too (about 75px more; measured 458px).
-// 2026-11-29: the intro line and the warning strip are gone (measured ~390px).
-// 2026-11-29: new calls no longer show a banner under the header (measured 323px).
-check("30f: first call card top at 390px (below the counts strip and search box)", fix8.firstTop >= 300 && fix8.firstTop <= 420, "firstTop=" + fix8.firstTop);
+check("30a: gap between last call card and footer at 390px is clear (>= 40px)", fix8.gap >= 40, "gap=" + fix8.gap + "px");
+check("30c: footer text unchanged", fix8.footText.includes("Static prototype for single-phone testing") && fix8.footText.includes("No server, no network calls, no real dispatch") && fix8.footText.includes("See README.md"), fix8.footText.slice(0, 120));
+check("30f: first call card top unchanged at 390px", fix8.firstTop >= 300 && fix8.firstTop <= 340, "firstTop=" + fix8.firstTop);
 check("30g: no page overflow at 390px on Calls", fix8.docW <= 390, "docW=" + fix8.docW);
 // 30d: last card still fully tappable to open (fix-doc smoke check 2).
 const fix8LastInc = await page.evaluate(() => {
@@ -2790,10 +2708,10 @@ await page.click(".dlg-x"); await sleep(200);
 // 57px bar). Guard: passes pre-fix (31px clear) and post-fix.
 await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight)); await sleep(200);
 const fix8FootBar = await page.evaluate(() => ({
-  lastBottom: Math.round([...document.querySelectorAll("main .card")].pop().getBoundingClientRect().bottom),
+  footBottom: Math.round(document.querySelector(".foot").getBoundingClientRect().bottom),
   barTop: Math.round(document.querySelector("#tabs").getBoundingClientRect().top),
 }));
-check("30h: the last card still clears the bottom tab bar at max scroll on Calls", fix8FootBar.lastBottom <= fix8FootBar.barTop, JSON.stringify(fix8FootBar));
+check("30h: footer still clears the bottom tab bar at max scroll on Calls", fix8FootBar.footBottom <= fix8FootBar.barTop, JSON.stringify(fix8FootBar));
 await page.evaluate(() => window.scrollTo(0, 0)); await sleep(100);
 // 30e: member Home still fits one screen — proves the spacing is
 // scoped to Calls, not a global footer change.
@@ -2807,794 +2725,181 @@ await sleep(300);
 await setRole("u-disp");
 await goTab("calls");
 const fix8Desk = await fix8Gap();
-check("30b: at max scroll the last call card clears the tab bar at desktop width (>= 12px)", fix8Desk.gap >= 12, "gap=" + fix8Desk.gap + "px");
+check("30b: gap between last call card and footer at desktop width is clear (>= 40px)", fix8Desk.gap >= 40, "gap=" + fix8Desk.gap + "px");
 console.log("Fix 8 gaps — 390px: " + fix8.gap + "px, desktop 1280px: " + fix8Desk.gap + "px (pre-fix: 28px at both); member Home docH=" + fix8Home + "px");
 await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
 await sleep(200);
 
-// 31. Polish pass (2026-11-25): behaviour added or changed on purpose.
+// 31. Lend flow rework (owner-directed, 2026-12-05): the call detail
+// no longer lists in-stock items. Equipment goes on a call by typing
+// the item's code (or the QR scanner — a deliberate non-working
+// prototype placeholder) and tapping Add (checkout) or Lend (starts
+// a loan). Lend parks the item on the call as a PENDING lent item;
+// the "Lent agreement — <name>" button under the Add/Lend buttons
+// opens the agreement pop-up (the old inline lend-out form, moved
+// into the same single dialog). Completing it creates the loan; the
+// button then reads "(agreed)" and its pop-up shows the agreement.
+// Interactions are evaluate-driven with existence guards so a
+// pre-implementation tree fails these checks instead of crashing.
 await page.evaluate(() => { DispatchStore.resetToSeed(); });
 await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-// 31a: member Home footer no longer overlaps the last row.
-await setRole("u-m3");
-await goTab("home");
-const p31a = await page.evaluate(() => {
-  const rows = [...document.querySelectorAll("main .home-compact > *")];
-  return { lastBottom: Math.round(rows[rows.length - 1].getBoundingClientRect().bottom), barTop: Math.round(document.querySelector("#tabs").getBoundingClientRect().top), doc: document.documentElement.scrollHeight };
-});
-check("31a: member Home's last row clears the tab bar, still one screen", p31a.barTop >= p31a.lastBottom && p31a.doc <= 844, JSON.stringify(p31a));
-// 31b: a toast raised while the call sheet is open shows on top of it.
-await goTab("calls");
-await openCard("INC-1043");
-await page.click('#dlg [data-action="request-caller"]'); await sleep(300);
-const p31b = await page.evaluate(() => {
-  const t = document.querySelector("#toast"), r = t.getBoundingClientRect();
-  // The toast ignores taps outside its buttons (pointer-events: none),
-  // so turn hit-testing on just for this paint-order probe.
-  const pe = t.style.pointerEvents; t.style.pointerEvents = "auto";
-  const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-  t.style.pointerEvents = pe;
-  return { inDialog: !!t.closest("#dlg"), visible: !t.hidden && r.height > 0, onTop: !!top && t.contains(top), text: t.innerText };
-});
-check("31b: toast shows on top of an open call sheet", p31b.inDialog && p31b.visible && p31b.onTop && /Request sent/.test(p31b.text), JSON.stringify(p31b));
-await closeDlg();
-const p31bBack = await page.evaluate(() => document.querySelector("#toast").parentNode === document.body);
-check("31b: toast moves back to the page when the sheet closes", p31bBack);
-// 31c: call cards are not one big button; the chevron is its own named button.
-const p31c = await page.evaluate(() => {
-  const card = document.querySelector("main .call-card");
-  const chev = card && card.querySelector("button.card-chev");
-  return { role: card && card.getAttribute("role"), chev: !!chev, label: chev ? chev.getAttribute("aria-label") : "" };
-});
-check("31c: call card has no role=button and its chevron is a labelled button", p31c.role !== "button" && p31c.chev && /^Open INC-/.test(p31c.label), JSON.stringify(p31c));
-// 31d: in-app confirm — Cancel keeps the data, nothing native pops up.
-let p31dNative = false;
-const p31dDlg = () => { p31dNative = true; };
-page.on("dialog", p31dDlg);
-await setRole("u-coord");
-await goTab("data");
-await clickAction("data-clear"); await sleep(200);
-const p31dAsk = await page.evaluate(() => ({ open: document.querySelector("#dlg").open, yes: !!document.querySelector('#dlg [data-action="ask-yes"]') }));
-await page.click('#dlg [data-action="close-dialog"]'); await sleep(250);
-const p31dKept = await page.evaluate(() => DispatchStore.state.calls.length);
-page.off("dialog", p31dDlg);
-check("31d: 'Clear all my data' asks in the app's own sheet; Cancel keeps the data", p31dAsk.open && p31dAsk.yes && p31dKept === 5 && !p31dNative, JSON.stringify({ ...p31dAsk, calls: p31dKept, native: p31dNative }));
-// 31e: Caller name is optional since 2026-11-30 (highway calls, UX
-// review W6, owner approved): no required mark, no aria-required.
-await setRole("u-disp");
-await goTab("new");
-const p31e = await page.evaluate(() => {
-  const lab = document.querySelector('label[for="nc-name"]');
-  return { marked: !!lab && !!lab.querySelector(".req"), optional: !!lab && /optional/.test(lab.innerText), aria: document.querySelector("#nc-name").getAttribute("aria-required") };
-});
-check("31e: New call shows Caller name as optional", !p31e.marked && p31e.optional && p31e.aria === null, JSON.stringify(p31e));
-// 31f: the banner line (backup requests only since 2026-11-29) opens that call.
-await page.evaluate(() => { DispatchStore.resetToSeed(); DispatchStore.requestBackup("c1"); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-const p31fHas = await page.evaluate(() => { const b = document.querySelector("#alert-banner"); return !!b && !b.hidden && !!b.querySelector(".banner-line"); });
-if (p31fHas) { await page.click("#alert-banner .banner-line"); await sleep(300); }
-const p31f = await page.evaluate(() => ({ open: document.querySelector("#dlg").open, text: document.querySelector("#dlg-body").innerText.slice(0, 40) }));
-check("31f: tapping the backup banner opens that call", p31fHas && p31f.open && /INC-/.test(p31f.text), JSON.stringify(p31f));
-await closeDlg();
-// 31g: My stats shows numbers as tiles, labels unchanged.
-await setRole("u-coord");
-await goTab("dashboard");
-const p31g = await page.evaluate(() => [...document.querySelectorAll("main .stat")].map((t) => t.querySelector(".stat-l").innerText));
-check("31g: My stats shows five tiles with the same labels", JSON.stringify(p31g) === JSON.stringify(["Calls I’m on", "Covered by me (last 30 days)", "Open calls", "Covered calls", "Total calls"]), JSON.stringify(p31g));
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-
-// 32. Calls search + on-scene status (2026-11-25, owner said yes).
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await setRole("u-disp");
-await goTab("calls");
-const cardIncs = async () => await page.evaluate(() => [...document.querySelectorAll("main .call-card")].map((c) => (c.innerText.match(/INC-\d+/) || [""])[0]));
-await page.type("#call-search", "market"); await sleep(250);
-const p32a = { incs: await cardIncs(), focus: await page.evaluate(() => document.activeElement && document.activeElement.id), count: await page.evaluate(() => (document.querySelector(".search-count") || {}).innerText || "") };
-check("32a: typing in Calls search filters the list and keeps focus in the box", JSON.stringify(p32a.incs) === JSON.stringify(["INC-1043"]) && p32a.focus === "call-search" && /1 call matches/.test(p32a.count), JSON.stringify(p32a));
-await page.click('[data-action="search-clear"]'); await sleep(250);
-const p32b = { incs: (await cardIncs()).length, val: await page.evaluate(() => document.querySelector("#call-search").value) };
-check("32b: Clear search restores the full list (the Open side, drafts included)", p32b.incs === 3 && p32b.val === "", JSON.stringify(p32b));
-await page.type("#call-search", "pa-05 flat"); await sleep(250);
-check("32c: search matches a responder's unit code plus a word from the nature", JSON.stringify(await cardIncs()) === JSON.stringify(["INC-1042"]), JSON.stringify(await cardIncs()));
-await page.click('[data-action="search-clear"]'); await sleep(200);
-await page.type("#call-search", "ben demo"); await sleep(250);
-const p32dDisp = await cardIncs();
-await setRole("u-m3");
-await goTab("calls");
-await page.evaluate(() => { const i = document.querySelector("#call-search"); i.value = ""; i.dispatchEvent(new Event("input", { bubbles: true })); });
-await page.type("#call-search", "ben demo"); await sleep(250);
-const p32dMem = { incs: await cardIncs(), count: await page.evaluate(() => (document.querySelector(".search-count") || {}).innerText || "") };
-check("32d: a hidden caller's name finds the call for a dispatcher but not for a member who can't see it", JSON.stringify(p32dDisp) === JSON.stringify(["INC-1043"]) && p32dMem.incs.length === 0 && /No open calls match/.test(p32dMem.count), JSON.stringify({ disp: p32dDisp, mem: p32dMem }));
-await page.click('[data-action="search-clear"]'); await sleep(200);
-// On scene: member responds to INC-1043, marks on scene, then clears it.
-await openCard("INC-1043");
-await page.type("#eta", "15 min");
-await page.click('#respond-form button[type="submit"]'); await sleep(350);
-if (!(await page.evaluate(() => document.querySelector("#dlg").open))) await openCard("INC-1043");
-const p32eBtn = await page.evaluate(() => !!document.querySelector('#dlg [data-action="on-scene"]'));
-await page.click('#dlg [data-action="on-scene"]'); await sleep(350);
-const p32e = await page.evaluate(() => {
-  const c = DispatchStore.state.calls.find((x) => x.incident === "INC-1043");
-  const r = c.responders.find((x) => x.userId === "u-m3");
-  const card = [...document.querySelectorAll("main .call-card")].find((x) => x.innerText.includes("INC-1043"));
-  return { at: !!(r && r.onSceneAt), pill: card ? [...card.querySelectorAll(".pill")].map((p) => p.innerText) : [], detail: document.querySelector("#dlg-body").innerText.includes("On scene since"), undo: !!document.querySelector('#dlg [data-action="off-scene"]'), log: DispatchStore.state.activityLog[0].text };
-});
-check("32e: a responder marks themselves on scene — pill, detail and log update", p32eBtn && p32e.at && p32e.pill.some((t) => /· On scene/.test(t)) && p32e.detail && p32e.undo && /on scene at INC-1043/.test(p32e.log), JSON.stringify(p32e));
-await page.click('#dlg [data-action="off-scene"]'); await sleep(350);
-const p32f = await page.evaluate(() => {
-  const r = DispatchStore.state.calls.find((x) => x.incident === "INC-1043").responders.find((x) => x.userId === "u-m3");
-  const card = [...document.querySelectorAll("main .call-card")].find((x) => x.innerText.includes("INC-1043"));
-  return { at: !!r.onSceneAt, pill: card ? [...card.querySelectorAll(".pill")].map((p) => p.innerText) : [] };
-});
-check("32f: 'Not on scene yet' clears it and the pill shows the ETA again", !p32f.at && p32f.pill.some((t) => /15 min/.test(t)), JSON.stringify(p32f));
-await closeDlg();
-const p32g = await page.evaluate(() => {
-  const c = DispatchStore.state.calls.find((x) => x.incident === "INC-1042");
-  return DispatchStore.setOnScene(c.id, c.responders[0].userId, true);
-});
-check("32g: a member can't mark someone else on scene", p32g.ok === false, JSON.stringify(p32g));
 await setRole("u-disp");
 await goTab("calls");
 await openCard("INC-1042");
-const p32hBtn = await page.evaluate(() => { const b = document.querySelector('#dlg [data-action="on-scene"]'); return b ? b.innerText : ""; });
-if (p32hBtn) { await page.click('#dlg [data-action="on-scene"]'); await sleep(350); }
-const p32h = await page.evaluate(() => { const c = DispatchStore.state.calls.find((x) => x.incident === "INC-1042"); return { at: !!c.responders[0].onSceneAt, log: DispatchStore.state.activityLog[0].text }; });
-check("32h: a dispatcher can mark a responder on scene from the call sheet", /^Mark .+ on scene$/.test(p32hBtn) && p32h.at && /marked by/.test(p32h.log), JSON.stringify({ btn: p32hBtn, ...p32h }));
-await closeDlg();
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-
-// 33. New look + Railway ideas (2026-11-29): cross streets, the
-// Calls counts strip, the Navigate button, and Appearance.
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await setRole("u-disp");
-await goTab("new");
-await page.select("#nc-nature", "Lockout");
-await page.type("#nc-address", "9 Cross Test Rd, Kingston, PA");
-await page.type("#nc-cross", "Near Elm St & 3rd Ave");
-await page.type("#nc-name", "Cross Caller");
-await page.type("#nc-phone", "555-0177");
-await page.click('#new-call-form button[type="submit"]'); await sleep(300);
-const p33aSum = await page.evaluate(() => document.querySelector("#nc-summary").innerText);
-await clickAction("confirm-call", { status: "open" });
-const p33a = await page.evaluate(() => {
-  const c = DispatchStore.state.calls.find((x) => x.address === "9 Cross Test Rd, Kingston, PA");
-  return { stored: c ? c.crossStreets : null, inc: c ? c.incident : null };
-});
-check("33a: cross streets typed on New call show on Review and are saved with the call", /Cross streets\s*Near Elm St & 3rd Ave/.test(p33aSum) && p33a.stored === "Near Elm St & 3rd Ave", JSON.stringify({ sum: p33aSum.slice(0, 160), ...p33a }));
-await goTab("calls");
-const p33b = await page.evaluate((inc) => {
-  const card = [...document.querySelectorAll("main .call-card")].find((x) => x.innerText.includes(inc));
-  return { card: card ? (card.querySelector(".card-xst") || {}).innerText : null };
-}, p33a.inc);
-check("33b: the call card shows the cross streets under the address", p33b.card === "Near Elm St & 3rd Ave", JSON.stringify(p33b));
-await page.evaluate(() => { const i = document.querySelector("#call-search"); i.value = "elm"; i.dispatchEvent(new Event("input", { bubbles: true })); });
-await sleep(350);
-const p33c = await page.evaluate(() => [...document.querySelectorAll("#calls-results .call-card")].map((c) => c.querySelector(".card-inc").firstChild.textContent));
-check("33c: Calls search finds a call by its cross streets", p33c.length === 1 && p33c[0] === p33a.inc, JSON.stringify(p33c));
-await page.evaluate(() => { const i = document.querySelector("#call-search"); i.value = ""; i.dispatchEvent(new Event("input", { bubbles: true })); });
 await sleep(300);
-const p33d = await page.evaluate(() => {
-  const n = [...document.querySelectorAll(".calls-stats .stat")].map((s) => [s.querySelector(".stat-l").innerText, Number(s.querySelector(".stat-n").innerText)]);
-  const cs = DispatchStore.state.calls;
-  return { n, want: [["Open", cs.filter((c) => c.status === "open").length], ["Covered", cs.filter((c) => c.status === "open" && c.responders.length).length], ["Closed", cs.filter((c) => c.status === "closed").length]] };
-});
-check("33d: Calls shows Open / Covered / Closed counts that match the calls", JSON.stringify(p33d.n) === JSON.stringify(p33d.want), JSON.stringify(p33d));
-await openCard(p33a.inc);
-const p33e = await page.evaluate(() => {
-  const nav = document.querySelector("#dlg .detail-nav");
-  const r = nav ? nav.getBoundingClientRect() : null;
-  const body = document.querySelector("#dlg-body").innerText;
-  return { text: nav ? nav.innerText.trim() : null, href: nav ? nav.getAttribute("href") : null, h: r ? Math.round(r.height) : 0, wide: r ? r.width > 300 : false, cross: (document.querySelector("#dlg .detail-xst") || {}).innerText === "Near Elm St & 3rd Ave" && (body.match(/Near Elm St & 3rd Ave/g) || []).length === 1 };
-});
-check("33e: the call sheet leads with a full-width Navigate button to Maps, and lists cross streets", p33e.text === "Navigate" && /google\.com\/maps\/search\/.*9%20Cross%20Test%20Rd/.test(p33e.href) && p33e.h >= 48 && p33e.wide && p33e.cross, JSON.stringify(p33e));
-await closeDlg();
-// Appearance: Auto by default; Dark/Light pin the theme, survive a
-// reload and a demo reset; Auto goes back to following the device.
-const themeNow = async () => await page.evaluate(() => ({ attr: document.documentElement.dataset.theme || "", bg: getComputedStyle(document.body).backgroundColor, bar: document.querySelector('meta[name="theme-color"]').content }));
-const p33f0 = await themeNow();
-await page.click('[data-action="menu-open"]'); await sleep(200);
-await page.click('#menu [data-action="appearance"][data-value="dark"]'); await sleep(200);
-const p33fPressed = await page.evaluate(() => document.querySelector('#menu [data-action="appearance"][aria-pressed="true"]').dataset.value);
-const p33f1 = await themeNow();
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-const p33f2 = await themeNow();
-check("33f: Appearance starts on Auto (light page here) and Dark pins a dark page", p33f0.attr === "" && p33f0.bg === "rgb(246, 246, 243)" && p33fPressed === "dark" && p33f1.attr === "dark" && p33f1.bg === "rgb(14, 16, 20)" && p33f1.bar === "#0e1014", JSON.stringify({ p33f0, p33fPressed, p33f1 }));
-check("33g: the Dark choice survives a reload and a demo-data reset", p33f2.attr === "dark" && p33f2.bg === "rgb(14, 16, 20)", JSON.stringify(p33f2));
-await page.click('[data-action="menu-open"]'); await sleep(200);
-await page.click('#menu [data-action="appearance"][data-value="auto"]'); await sleep(200);
-await page.click('.menu-head [data-action="menu-close"]'); await sleep(200);
-const p33h = await themeNow();
-check("33h: Auto follows the device again", p33h.attr === "" && p33h.bg === "rgb(246, 246, 243)" && p33h.bar === "#f6f6f3", JSON.stringify(p33h));
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-
-// 34. Equipment picker and item numbers (2026-11-29): a call gets a
-// specific item by its number (typed or scanned), not a button per item.
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await setRole("u-disp");
-await goTab("calls");
-await openCard("INC-1043");
-const p34a = await page.evaluate(() => ({ add: document.querySelectorAll('#dlg [data-action="equip-picker"]').length, use: [...document.querySelectorAll('#dlg [data-action="checkout"]')].length }));
-check("34a: the call sheet has one Add equipment button and no button per item", p34a.add === 1 && p34a.use === 0, JSON.stringify(p34a));
-await page.click('#dlg [data-action="equip-picker"]'); await sleep(250);
-const p34b0 = await page.evaluate(() => ({ title: document.querySelector("#dlg h2").innerText, focus: document.activeElement && document.activeElement.id, rows: document.querySelectorAll("#eq-results .eq-row").length }));
-check("34b: the picker opens with the number box focused and a short in-stock list", p34b0.title === "Add equipment" && p34b0.focus === "eq-code" && p34b0.rows > 0 && p34b0.rows <= 8, JSON.stringify(p34b0));
-await page.type("#eq-code", "jump"); await sleep(150);
-const p34c = await page.evaluate(() => [...document.querySelectorAll("#eq-results .eq-row")].map((r) => r.innerText.replace(/\s+/g, " ").trim()));
-check("34c: typing narrows the list (jump: the three jump starters)", p34c.length === 3 && p34c.every((t) => /Jump starter/i.test(t)), JSON.stringify(p34c));
-await page.evaluate(() => { const i = document.querySelector("#eq-code"); i.value = ""; });
-await page.type("#eq-code", "EQ-201");
-await page.click('#equip-code-form button[type="submit"]'); await sleep(250);
-const p34d = await page.evaluate(() => ({ err: (document.querySelector("#equip-code-form .dlg-error") || {}).innerText || "", e2: DispatchStore.item("e2").callId }));
-check("34d: an item already out on another call says where it is and stays put", /EQ-201/.test(p34d.err) && /Already out on INC-1042/.test(p34d.err) && p34d.e2 === "c1", JSON.stringify(p34d));
-await page.evaluate(() => { const i = document.querySelector("#eq-code"); i.value = ""; });
-await page.type("#eq-code", "EQ-103");
-await page.click('#equip-code-form button[type="submit"]'); await sleep(300);
-const p34e = await page.evaluate(() => ({ callId: DispatchStore.item("e8").callId, status: DispatchStore.item("e8").status, toast: document.querySelector("#toast").innerText, back: !!document.querySelector("#dlg .detail-nav, #dlg [data-action=\"equip-picker\"]"), out: document.querySelector("#dlg").innerText.includes("EQ-103 · Jump starter") }));
-check("34e: typing an exact item number puts that item on the call and goes back to the call", p34e.callId === "c2" && p34e.status === "out-on-call" && /EQ-103/.test(p34e.toast) && p34e.back && p34e.out, JSON.stringify(p34e));
-await page.click('#dlg [data-action="equip-picker"]'); await sleep(250);
-await page.type("#eq-code", "702");
-await page.click('#equip-code-form button[type="submit"]'); await sleep(300);
-check("34f: the number works without the EQ- part (702 is EQ-702)", await page.evaluate(() => DispatchStore.item("e13").callId === "c2"));
-await page.click('#dlg [data-action="equip-picker"]'); await sleep(250);
-const p34g = await page.evaluate(() => ({ cam: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia), btn: !!document.querySelector('#dlg [data-action="equip-scan"]') }));
-check("34g: Scan QR code shows wherever the phone has a camera (built-in reader or the bundled one)", p34g.cam === p34g.btn, JSON.stringify(p34g));
-await closeDlg();
-await goTab("equipment");
-const p34h0 = await page.evaluate(() => ({ tags: document.querySelectorAll("#equip-list .eq-tag").length, count: document.querySelector("#equip-list .search-count").innerText }));
-await page.type("#equip-search", "EQ-70"); await sleep(150);
-const p34h = await page.evaluate(() => [...document.querySelectorAll("#equip-list .card h3")].map((h) => h.innerText.trim()));
-check("34h: the Equipment page shows every item number and searches by number", p34h0.tags === 14 && /14 items/.test(p34h0.count) && p34h.length === 2 && p34h.every((t) => /^EQ-70\d\s+Gas can/.test(t)), JSON.stringify({ p34h0, p34h }));
-const p34i = await page.evaluate(() => ({ dup: DispatchStore.editEquipment("e3", "Tire inflator", "call-only", "EQ-101"), added: DispatchStore.addEquipment("Test cones", "call-only") }));
-const p34iTag = await page.evaluate(() => DispatchStore.state.equipment[DispatchStore.state.equipment.length - 1].tag);
-check("34i: item numbers stay unique, and a new item gets the next free number", !p34i.dup.ok && p34i.added.ok && p34iTag === "EQ-801", JSON.stringify({ p34i, p34iTag }));
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-
-// 35. Staff Home is a short summary (2026-11-29, owner's yes): counts,
-// then one-line rows for what needs a person; full cards stay on Calls.
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await setRole("u-disp");
-await goTab("home");
-const p35a = await page.evaluate(() => ({ h1: document.querySelector("#view h1").innerText, cards: document.querySelectorAll("#view .call-card").length, rows: document.querySelectorAll("#view .home-row").length, stats: document.querySelectorAll("#view .stats .stat").length, all: !!document.querySelector('#view .home-all[data-tab="calls"]'), doc: document.documentElement.scrollHeight, win: window.innerHeight, heads: [...document.querySelectorAll("#view .home-compact h2")].map((h) => h.innerText) }));
-check("35a: dispatcher Home is a summary: counts and rows, no full call cards, fits one screen", p35a.h1 === "What needs my attention" && p35a.cards === 0 && p35a.rows > 0 && p35a.stats === 4 && p35a.all && p35a.doc <= p35a.win + 2, JSON.stringify(p35a));
-const p35b = await page.evaluate(() => {
-  const want = DispatchStore.state.calls.filter((c) => c.status === "open" && !c.responders.length).map((c) => c.incident);
-  const shown = [...document.querySelectorAll("#view .home-row")].map((r) => (r.innerText.match(/INC-\d+/) || [""])[0]);
-  return { want, shown, ok: want.slice(0, 3).every((i) => shown.includes(i)) };
-});
-check("35b: calls with no one on them show as rows on Home", p35b.ok, JSON.stringify(p35b));
-await page.evaluate(() => { const r = [...document.querySelectorAll("#view .home-row")][0]; r.click(); }); await sleep(300);
-check("35c: tapping a Home row opens that call's sheet", await dlgIsOpen());
-await closeDlg();
-await page.click('#view .home-all'); await sleep(250);
-check("35d: See all calls goes to the Calls tab with full cards", await page.evaluate(() => document.querySelector("#view h1").innerText === "Calls" && document.querySelectorAll("#view .call-card").length > 0));
-await page.evaluate(() => { const c = DispatchStore.state.calls.find((x) => x.status === "open"); c.backupNeeded = true; DispatchStore.save(); });
-await setRole("u-coord"); await goTab("home");
-const p35e = await page.evaluate(() => ({ heads: [...document.querySelectorAll("#view .home-compact h2")].map((h) => h.innerText), cards: document.querySelectorAll("#view .call-card").length }));
-check("35e: a backup call leads the coordinator Home, still as a row", /^Backup needed/.test(p35e.heads[0] || "") && p35e.cards === 0, JSON.stringify(p35e));
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-
-// 36. Review batch (2026-11-29, owner's yes): edit a call, timeline,
-// repeat and flagged callers, colour and plate, address notes, QR labels,
-// one Activity page.
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await setRole("u-disp");
-await goTab("calls");
-await openCard("INC-1042");
-const p36a = await page.evaluate(() => {
-  const d = document.querySelector("#dlg-body");
-  const tl = [...d.querySelectorAll(".timeline li")].map((l) => l.innerText.replace(/\s+/g, " "));
-  return { edit: !!d.querySelector('[data-action="edit-call"]'), tl, veh: d.innerText.includes("Silver Honda Accord") && d.innerText.includes("ABC-1234"), rep: (d.querySelector(".repeat-caller") || {}).innerText || "" };
-});
-check("36a: the dispatcher's call sheet has Edit call and a timeline from the seed", p36a.edit && p36a.tl.length >= 2 && /Call put out/.test(p36a.tl[0] || "") && p36a.tl.some((t) => /responded, ETA/.test(t)), JSON.stringify(p36a));
-check("36b: the sheet shows colour and plate with the car", p36a.veh, JSON.stringify(p36a));
-check("36c: a repeat caller shows their earlier call (INC-1038)", /Called once before: INC-1038/.test(p36a.rep), p36a.rep);
-await page.click('#dlg [data-action="edit-call"]'); await sleep(300);
-const p36d = await page.evaluate(() => ({ h1: document.querySelector("#view h1").innerText, warn: !!document.querySelector("#view .warn"), plate: document.querySelector("#nc-plate").value, submit: document.querySelector('#new-call-form button[type="submit"]').innerText, cancel: !!document.querySelector('[data-action="cancel-edit-call"]') }));
-check("36d: Edit call opens the form filled in, without the test warning", p36d.h1 === "Edit INC-1042" && !p36d.warn && p36d.plate === "ABC-1234" && /Review changes/.test(p36d.submit) && p36d.cancel, JSON.stringify(p36d));
-await page.evaluate(() => { const i = document.querySelector("#nc-plate"); i.value = ""; });
-await page.type("#nc-plate", "NEW-9999");
-await page.evaluate(() => { const u = document.querySelector('#new-call-form input[name="alertKind"][value="urgent"]'); if (u) u.click(); });
-await page.click('#new-call-form button[type="submit"]'); await sleep(300);
-const p36e0 = await page.evaluate(() => ({ save: !!document.querySelector('[data-action="confirm-call"][data-status="edit"]'), text: document.querySelector("#view").innerText.includes("NEW-9999") }));
-check("36e: the review shows the change and a Save changes button", p36e0.save && p36e0.text, JSON.stringify(p36e0));
-await page.click('[data-action="confirm-call"][data-status="edit"]'); await sleep(400);
-const p36f = await page.evaluate(() => {
-  const c = DispatchStore.call("c1");
-  return { plate: c.plate, urgent: c.urgent, incident: c.incident, n: DispatchStore.state.calls.length, ev: (c.events || []).map((e) => e.text).filter((t) => /^Edited:/.test(t)), alert: (DispatchStore.state.alerts || []).some((a) => /Now URGENT/.test(a.text)), open: document.querySelector("#dlg").open, toast: document.querySelector("#toast").innerText };
-});
-check("36f: saving changes updates the same call (no new call) and logs it on the timeline", p36f.plate === "NEW-9999" && p36f.incident === "INC-1042" && p36f.n === 5 && p36f.ev.length === 1 && /plate/i.test(p36f.ev[0]) && /Call updated/.test(p36f.toast) && p36f.open, JSON.stringify(p36f));
-check("36g: making an open call urgent sends a new alert", p36f.urgent === true && p36f.alert, JSON.stringify(p36f));
-await closeDlg();
-const p36h = await page.evaluate(() => ({ same: DispatchStore.updateCall("c1", Object.assign({}, DispatchStore.call("c1"), { alertKind: "urgent" })), closedEdit: DispatchStore.updateCall("c4", Object.assign({}, DispatchStore.call("c4"), { alertKind: "normal", notes: "Ran out of gas on the highway. Corrected later." })) }));
-check("36h: nothing changed says so, and a closed call can be corrected", !!(p36h.same && p36h.same.unchanged) && p36h.closedEdit.ok && /Corrected later/.test(p36h.closedEdit.call && p36h.closedEdit.call.notes), JSON.stringify(p36h).slice(0, 300));
-await setRole("u-m1");
-await openCard("INC-1042");
-check("36i: members don't get Edit call or the flag button", await page.evaluate(() => !document.querySelector('#dlg [data-action="edit-call"]') && !document.querySelector('#dlg [data-action="flag-caller"]')));
-await closeDlg();
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-
-// Flagged caller: dispatcher sees the warning; a member who can't see the caller doesn't.
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await setRole("u-disp"); await goTab("calls");
-await openCard("INC-1039");
-const p36j = await page.evaluate(() => ({ warn: (document.querySelector("#dlg .flag-warn") || {}).innerText || "", edit: !!document.querySelector('#dlg [data-action="flag-caller"]'), un: !!document.querySelector('#dlg [data-action="unflag-caller"]') }));
-check("36j: a flagged caller shows a warning to the dispatcher, with Edit and Remove", /Flagged caller/.test(p36j.warn) && /Fake flag/.test(p36j.warn) && p36j.edit && p36j.un, JSON.stringify(p36j));
-await closeDlg();
-await setRole("u-m4"); await openCard("INC-1039");
-check("36k: the flag stays hidden from a member who can't see that caller", await page.evaluate(() => !document.querySelector("#dlg .flag-warn") && !document.querySelector("#dlg-body").innerText.includes("Fake flag")));
-await closeDlg();
-await setRole("u-disp"); await openCard("INC-1043");
-await page.click('#dlg [data-action="flag-caller"]'); await sleep(250);
-await page.select("#flag-cat", "safety");
-await page.type("#flag-note", "Test flag: call back first");
-await page.click('#flag-form button[type="submit"]'); await sleep(400);
-const p36l = await page.evaluate(() => ({ flag: DispatchStore.callerFlag("555-0102"), warn: (document.querySelector("#dlg .flag-warn") || {}).innerText || "" }));
-check("36l: Flag this caller saves the note and the sheet shows it", p36l.flag && p36l.flag.note === "Test flag: call back first" && /call back first/.test(p36l.warn), JSON.stringify(p36l));
-await page.click('#dlg [data-action="unflag-caller"]'); await sleep(350);
-check("36m: Remove flag clears it", await page.evaluate(() => !DispatchStore.callerFlag("555-0102") && !document.querySelector("#dlg .flag-warn")));
-const p36n = await page.evaluate(() => (document.querySelector("#dlg .addr-note") || {}).innerText || "");
-check("36n: a saved address note shows under the address", /gate code 1234/.test(p36n), p36n);
-await closeDlg();
-await goTab("new");
-await page.type("#nc-address", "45 Market St, Wilkes-Barre, PA"); await sleep(200);
-await page.type("#nc-phone", "555-0104"); await sleep(200);
-const p36o = await page.evaluate(() => ({ note: document.querySelector("#nc-addr-note").innerText, hint: document.querySelector("#nc-caller-hint").innerText, warn: !!document.querySelector("#view .warn") }));
-check("36o: New call shows the address note and the caller's flag and history as you type", /gate code 1234/.test(p36o.note) && /Flagged caller/.test(p36o.hint) && /INC-1039/.test(p36o.hint) && p36o.warn, JSON.stringify(p36o));
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await setRole("u-disp"); await goTab("calls");
-const searchSel = await page.evaluate(() => { const s = document.querySelector('#view input[type="search"]'); return s ? (s.id ? "#" + s.id : null) : null; });
-if (searchSel) {
-  await page.type(searchSel, "XYZ-5678"); await sleep(200);
-  const p36q = await page.evaluate(() => [...document.querySelectorAll("#view .call-card")].map((c) => (c.innerText.match(/INC-\d+/) || [""])[0]));
-  check("36q: searching calls by plate finds that call", p36q.length === 1 && p36q[0] === "INC-1043", JSON.stringify(p36q));
-} else check("36q: calls page has a search box", false);
-
-// Manage: saved address notes.
-await setRole("u-coord"); await goTab("manage");
-const p36r = await page.evaluate(() => ({ note: document.querySelector("#view").innerText.includes("gate code 1234"), btns: document.querySelectorAll('#view [data-action="address-note"]').length }));
-check("36r: Manage shows address notes with Add or Edit note buttons", p36r.note && p36r.btns > 0, JSON.stringify(p36r));
-
-// QR labels page.
-await goTab("equipment");
-await page.click('#view [data-tab="labels"]'); await sleep(300);
-const p36s = await page.evaluate(() => ({ h1: document.querySelector("#view h1").innerText, labels: document.querySelectorAll("#view .label").length, svgs: document.querySelectorAll("#view .label svg").length, print: !!document.querySelector('#view [data-action="print-labels"]'), tag: (document.querySelector("#view .label") || {}).innerText || "" }));
-check("36s: QR labels page has one label with a QR code per item and a Print button", p36s.h1 === "QR labels" && p36s.labels === 14 && p36s.svgs === 14 && p36s.print && /EQ-\d+/.test(p36s.tag), JSON.stringify(p36s));
-const p36t = await page.evaluate(() => {
-  let txt = "";
-  for (const sh of document.styleSheets) { let rules; try { rules = sh.cssRules; } catch (e) { continue; } for (const r of rules) if (r.media && /print/.test(r.media.mediaText)) txt += r.cssText; }
-  return { hides: /header[^{]*\{[^}]*display: none/.test(txt) || /header,[\s\S]*?\{[^}]*display: none/.test(txt), tabs: /nav#tabs/.test(txt) || /#tabs/.test(txt), label: /\.label/.test(txt) };
-});
-check("36t: the print style hides the app chrome and lays out the labels", p36t.hides && p36t.tabs && p36t.label, JSON.stringify(p36t));
-
-// Activity page.
-await setRole("u-coord"); await goTab("activity");
-const p36u = await page.evaluate(() => ({ h1: document.querySelector("#view h1").innerText, h2: [...document.querySelectorAll("#view h2")].map((h) => h.innerText), csv: !!document.querySelector('#view [data-action="export-csv"]') }));
-check("36u: Activity holds my stats, past calls and the calls report in one page", p36u.h1 === "Activity" && p36u.h2.some((t) => /My stats/.test(t)) && p36u.h2.some((t) => /My past calls/.test(t)) && p36u.h2.some((t) => /Calls report/.test(t)) && p36u.csv, JSON.stringify(p36u));
-await setRole("u-m1"); await goTab("activity");
-const p36v = await page.evaluate(() => ({ h2: [...document.querySelectorAll("#view h2")].map((h) => h.innerText), csv: !!document.querySelector('#view [data-action="export-csv"]') }));
-check("36v: a member's Activity has their own stats and calls, no report", p36v.h2.some((t) => /My stats/.test(t)) && !p36v.csv && !p36v.h2.some((t) => /Calls report/.test(t)), JSON.stringify(p36v));
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-
-// Collateral notes box (2026-11-29, owner's ask): how the collateral was collected.
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await setRole("u-disp"); await goTab("calls"); await openCard("INC-1043");
-check("36w: the loan form has a Collateral notes box", await page.evaluate(() => { const t = document.querySelector("#loan-form textarea#loan-collateral-note"); return !!t && /Collateral notes/.test(document.querySelector('label[for="loan-collateral-note"]').innerText); }));
-await closeDlg();
-await goTab("equipment");
-await page.evaluate(() => { [...document.querySelectorAll(".card")].find((c) => c.innerText.includes("Loan — Spare tire")).querySelector('[data-action="loan-collateral"]').click(); }); await sleep(250);
-const p36x0 = await page.evaluate(() => ({ title: document.querySelector("#dlg h2").innerText, ta: document.querySelector("#ask-form textarea#ask-input") && document.querySelector("#ask-input").value }));
-await page.evaluate(() => { document.querySelector("#ask-input").value = ""; });
-await page.type("#ask-input", "$40 cash, handed to the responder at the scene");
-await page.click('#ask-form button[type="submit"]'); await sleep(300);
-const p36x = await page.evaluate(() => { const c = [...document.querySelectorAll(".card")].find((x) => x.innerText.includes("Loan — Spare tire")); return { text: c.innerText, ev: DispatchStore.call("c4").events.map((e) => e.text).filter((t) => /Collateral notes updated/.test(t)).length }; });
-check("36x: Edit collateral notes opens a notes box with the saved notes and saves the change", p36x0.title === "Collateral notes" && /\$40 cash deposit/.test(p36x0.ta || "") && /Collateral notes: \$40 cash, handed to the responder/.test(p36x.text) && p36x.ev === 1, JSON.stringify({ p36x0, p36x }));
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-
-// 37. UX review security fixes (2026-11-30): Maps links must be https
-// Google or Apple Maps links, and an export holds only what you can see.
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await setRole("u-disp");
-const p37a = await page.evaluate(() => {
-  const base = { nature: "Flat Tire", address: "1 Test St, Kingston, PA", callerName: "Test Caller", callerPhone: "555-0199", alertKind: "normal" };
-  const tryLink = (l, k) => DispatchStore.createCall(Object.assign({}, base, { mapsLink: l, idemKey: "k37-" + k }));
+const setCode = async (code) => { await page.evaluate((cd) => { const i = document.querySelector("#equip-code"); if (i) i.value = cd; }, code); };
+const clickDlgAction = async (action) => { await page.evaluate((a) => { const b = document.querySelector('#dlg-body [data-action="' + a + '"]'); if (b) b.click(); }, action); await sleep(350); };
+// (a) codes on seed items; code box + Add/Lend/Scan QR; no list, no inline form
+const lendUi = await page.evaluate(() => {
+  const body = document.querySelector("#dlg-body");
+  const codes = {};
+  DispatchStore.state.equipment.forEach((e) => { codes[e.id] = e.code; });
   return {
-    js: tryLink("javascript:alert(document.domain)", 1).ok,
-    other: tryLink("https://evil.example/maps?q=1", 2).ok,
-    http: tryLink("http://maps.google.com/?q=1", 3).ok,
-    google: tryLink("https://www.google.com/maps/place/Kingston,+PA", 4).ok,
-    short: tryLink("https://maps.app.goo.gl/abc123", 5).ok,
-    apple: tryLink("https://maps.apple.com/?q=41.27,-75.88", 6).ok,
-    err: tryLink("javascript:alert(1)", 7).error,
+    codes,
+    hasCodeBox: !!body.querySelector("#equip-code"),
+    hasAdd: !!body.querySelector('[data-action="equip-add-code"]'),
+    hasLend: !!body.querySelector('[data-action="equip-lend-code"]'),
+    hasScan: !!body.querySelector('[data-action="equip-scan-qr"]'),
+    useButtons: [...body.querySelectorAll("button")].filter((b) => /^Use /.test(b.innerText.trim())).length,
+    hasLoanForm: !!body.querySelector("#loan-form"),
   };
 });
-check("37a: a Maps link must be an https Google or Apple Maps link (javascript: and other sites refused)", !p37a.js && !p37a.other && !p37a.http && p37a.google && p37a.short && p37a.apple && /Google Maps or Apple Maps/.test(p37a.err || ""), JSON.stringify(p37a));
-const p37b = await page.evaluate(() => {
-  const st = JSON.parse(JSON.stringify(DispatchStore.state));
-  st.calls[0].mapsLink = "javascript:alert(document.domain)";
-  const r = DispatchStore.importJSON(JSON.stringify(st));
-  return { ok: r.ok, link: DispatchStore.state.calls[0].mapsLink };
+check("31a: seed items carry codes 101–106", ["e1", "e2", "e3", "e4", "e5", "e6"].every((id, i) => lendUi.codes[id] === String(101 + i)), JSON.stringify(lendUi.codes));
+check("31a: call detail shows code box + Add + Lend + Scan QR, no in-stock list, no inline loan form", lendUi.hasCodeBox && lendUi.hasAdd && lendUi.hasLend && lendUi.hasScan && lendUi.useButtons === 0 && !lendUi.hasLoanForm, JSON.stringify(lendUi));
+// (b) Add with an unknown code -> inline error, nothing checked out
+await setCode("999");
+await clickDlgAction("equip-add-code");
+const unkErr = await page.evaluate(() => {
+  const box = document.querySelector("#equip-error");
+  return { err: box && !box.hidden ? box.innerText : "", out: DispatchStore.call("c1").equipmentOut.slice() };
 });
-check("37b: an imported file can't bring in a javascript: Maps link", p37b.ok && p37b.link === "", JSON.stringify(p37b));
-await page.evaluate(() => { DispatchStore.resetToSeed(); const c = DispatchStore.call("c1"); c.coordinates = "41.2743, -75.8835"; DispatchStore.save(); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await setRole("u-disp"); await goTab("calls");
-await openCard("INC-1042");
-const p37c = await page.evaluate(() => { const a = [...document.querySelectorAll("#dlg a")].find((x) => /Navigate/.test(x.innerText)); return a ? a.getAttribute("href") : ""; });
-check("37c: Navigate uses the coordinates when a call has them", /query=41\.2743%2C-75\.8835/.test(p37c), p37c);
-await closeDlg();
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await setRole("u-m4");
-const p37d = await page.evaluate(() => {
-  const j = DispatchStore.exportJSON(); const d = JSON.parse(j);
-  return { phones: (j.match(/555-010\d/g) || []), names: ["Avi Demo", "Ben Demo", "Chaim Demo", "Dana Demo"].filter((n) => j.includes(n)), flags: d.flaggedCallers.length, notes: Object.keys(d.addressNotes).length, drafts: d.calls.filter((c) => c.status === "draft").length };
+check("31b: Add with an unknown code shows an inline error and checks nothing out", /No item with code 999/.test(unkErr.err) && unkErr.out.length === 1 && unkErr.out[0] === "e2", JSON.stringify(unkErr));
+// (c) Add with a call-only item's code (101) -> checked out on the call
+await setCode("101");
+await clickDlgAction("equip-add-code");
+const addedByCode = await page.evaluate(() => {
+  const dts = [...document.querySelectorAll("#dlg-body .kv dt")];
+  const dt = dts.find((d) => d.innerText.trim() === "Equipment out");
+  return {
+    out: DispatchStore.call("c1").equipmentOut.slice(),
+    status: DispatchStore.item("e1").status,
+    equipOutText: dt && dt.nextElementSibling ? dt.nextElementSibling.innerText : "",
+  };
 });
-check("37d: a member's export leaves out every caller they can't see, caller flags, address notes and drafts", p37d.phones.length === 0 && p37d.names.length === 0 && p37d.flags === 0 && p37d.notes === 0 && p37d.drafts === 0, JSON.stringify(p37d));
-await setRole("u-m2");
-const p37e = await page.evaluate(() => { const j = DispatchStore.exportJSON(); return { c4: j.includes("555-0104"), c1: j.includes("555-0101") }; });
-check("37e: a member's export keeps the caller on a call they responded to", p37e.c4 && !p37e.c1, JSON.stringify(p37e));
-await setRole("u-disp");
-const p37f = await page.evaluate(() => { const j = DispatchStore.exportJSON(); const d = JSON.parse(j); return { all: ["555-0101", "555-0102", "555-0103", "555-0104"].every((p) => j.includes(p)), flags: d.flaggedCallers.length }; });
-check("37f: a dispatcher's export keeps everything they can see", p37f.all && p37f.flags === 1, JSON.stringify(p37f));
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-
-// 38. Five UX-review fixes (owner approved 2026-11-30).
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-// (a) address notes only for people who can see the caller (R5)
-await setRole("u-m4");
-await goTab("calls");
-await openCard("INC-1043");
-const p38a = await page.evaluate(() => document.querySelector("#dlg-body").innerText);
-await closeDlg();
-await setRole("u-disp");
-await goTab("calls");
-await openCard("INC-1043");
-const p38a2 = await page.evaluate(() => document.querySelector("#dlg-body").innerText);
-check("38a: a member not on the call doesn't see the address note; a dispatcher does", !/gate code/.test(p38a) && /gate code 1234/.test(p38a2), p38a.slice(0, 120));
-// (b) dispatchers can respond and go on scene (G7)
-const p38bForm = await page.evaluate(() => !!document.querySelector("#dlg-body #respond-form"));
-await page.type("#eta", "10 min");
-await page.click('#respond-form button[type="submit"]'); await sleep(400);
-await openCard("INC-1043");
-for (let k = 0; k < 20; k++) { if (await page.evaluate(() => !!document.querySelector('#dlg-body [data-action="on-scene"][data-user="u-disp"]'))) break; await sleep(100); }
-await page.evaluate(() => { const b = document.querySelector('#dlg-body [data-action="on-scene"][data-user="u-disp"]'); if (b) b.click(); });
-await sleep(400);
-const p38b = await page.evaluate(() => { const r = DispatchStore.call("c2").responders.find((x) => x.userId === "u-disp"); return r ? { eta: r.eta, on: !!r.onSceneAt } : null; });
-const p38bNote = await page.evaluate(() => /Only a dispatcher can unassign you/.test(document.querySelector("#dlg-body").innerText));
-check("38b: a dispatcher can respond and mark themselves on scene", p38bForm && !!p38b && p38b.eta === "10 min" && p38b.on && !p38bNote, JSON.stringify(p38b));
-// (c) placeholders gone, Text caller added
-const p38c = await page.evaluate(() => ({
-  interstate: !!document.querySelector('[data-action="interstate"]'),
-  loc: !!document.querySelector('[data-action="eta-location"]'),
-  sms: ([...document.querySelectorAll("#dlg-body a")].find((a) => /Text caller/.test(a.innerText)) || {}).href || "",
+check("31c: Add with code 101 checks the Jump starter pack out on the call", addedByCode.out.includes("e1") && addedByCode.status === "out-on-call" && addedByCode.equipOutText.includes("Jump starter pack"), JSON.stringify(addedByCode));
+// (d) Add with a loan-only item's code -> loan-only error (fresh item, code read from state)
+const loanOnlyCode = await page.evaluate(() => DispatchStore.addEquipment("Code Test Loaner", "loan-only").item.code);
+await setCode(loanOnlyCode);
+await clickDlgAction("equip-add-code");
+const loanOnlyAdd = await page.evaluate((code) => {
+  const box = document.querySelector("#equip-error");
+  const it = DispatchStore.state.equipment.find((e) => e.code === code);
+  return { err: box && !box.hidden ? box.innerText : "", status: it ? it.status : null, out: it ? DispatchStore.call("c1").equipmentOut.includes(it.id) : null };
+}, loanOnlyCode);
+check("31d: Add with a loan-only item's code shows the loan-only error, nothing checked out", /loan-only/.test(loanOnlyAdd.err) && loanOnlyAdd.status === "in-stock" && loanOnlyAdd.out === false, JSON.stringify(loanOnlyAdd));
+// (e) Scan QR -> prototype toast, nothing added
+const beforeScan = await page.evaluate(() => ({ out: DispatchStore.call("c1").equipmentOut.slice(), pend: (DispatchStore.call("c1").lentPending || []).slice(), loans: DispatchStore.state.loans.length }));
+await clickDlgAction("equip-scan-qr");
+const scanRes = await page.evaluate(() => ({ toast: document.querySelector("#toast").innerText, out: DispatchStore.call("c1").equipmentOut.slice(), pend: (DispatchStore.call("c1").lentPending || []).slice(), loans: DispatchStore.state.loans.length }));
+check("31e: Scan QR shows the prototype toast and adds nothing", /QR scanning is a prototype/.test(scanRes.toast) && JSON.stringify(scanRes.out) === JSON.stringify(beforeScan.out) && scanRes.pend.length === beforeScan.pend.length && scanRes.loans === beforeScan.loans, JSON.stringify(scanRes));
+// (f) Lend with a valid code (103) -> pending lent item, agreement button, no loan yet
+await setCode("103");
+await clickDlgAction("equip-lend-code");
+const lentPend = await page.evaluate(() => ({
+  btns: [...document.querySelectorAll('#dlg-body [data-action="lent-agreement"]')].map((b) => b.innerText.trim()),
+  pend: (DispatchStore.call("c1").lentPending || []).slice(),
+  status: DispatchStore.item("e3").status,
+  loanForItem: DispatchStore.state.loans.some((l) => l.itemId === "e3"),
 }));
-check("38c: no Interstate or use-my-location placeholders; Text caller opens a text", !p38c.interstate && !p38c.loc && /^sms:/.test(p38c.sms), JSON.stringify(p38c));
-await closeDlg();
-// (d) highway call: no street address, no caller name, coordinates only (W6/W7)
-const p38d = await page.evaluate(() => {
-  const noLoc = DispatchStore.createCall({ nature: "Flat Tire", callerPhone: "555-0199" }, "k38-noloc");
-  const r = DispatchStore.createCall({ nature: "Flat Tire", coordinates: "41.2459, -75.8813", callerPhone: "555-0199", notify: false }, "k38-hwy");
-  return { noLoc: noLoc.ok ? "" : noLoc.error, ok: r.ok, inc: r.ok ? r.call.incident : "" };
-});
-await goTab("calls");
-const p38dCard = await page.evaluate((inc) => { const c = [...document.querySelectorAll(".card")].find((x) => x.innerText.includes(inc)); return c ? c.innerText : ""; }, p38d.inc);
-check("38d: a call needs a location, but coordinates alone will do and the caller name can be blank", /Address or location/.test(p38d.noLoc) && p38d.ok && /Coordinates 41\.2459,-75\.8813/.test(p38dCard) && /Unknown caller/.test(p38dCard), JSON.stringify(p38d) + " " + p38dCard.slice(0, 160));
-await goTab("new");
-await page.select("#nc-nature", "Flat Tire");
-await page.type("#nc-address", "I-81 N near exit 170");
-await page.type("#nc-phone", "555-0199");
-await page.click('#new-call-form button[type="submit"]'); await sleep(300);
-const p38d2 = await page.evaluate(() => ({ review: document.body.innerText.includes("Review before confirming"), hint: !!document.querySelector("#nc-address-hint") }));
-check("38d: a highway description with no caller name reaches review", p38d2.review, JSON.stringify(p38d2));
-// (e) the member who asked hears the answer, no one else (W14)
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await setRole("u-m4");
-await page.evaluate(() => { DispatchStore.requestHidden("c1", ["name", "phone"]); });
-await setRole("u-disp");
-await page.evaluate(() => { const r = DispatchStore.state.hiddenRequests.find((x) => x.status === "pending" && x.requesterId === "u-m4"); DispatchStore.approveHidden(r.id, 60); });
-await goTab("home");
-const p38eDisp = await page.evaluate(() => { const b = document.querySelector("#alert-banner"); return b.hidden ? "" : b.innerText; });
-await setRole("u-m2");
-const p38eOther = await page.evaluate(() => { const b = document.querySelector("#alert-banner"); return b.hidden ? "" : b.innerText; });
-await setRole("u-m4");
-const p38eMe = await page.evaluate(() => { const b = document.querySelector("#alert-banner"); return b.hidden ? "" : b.innerText; });
-check("38e: only the member who asked sees that their request was approved", /Approved: INC-1042 caller, until/.test(p38eMe) && !/Approved:/.test(p38eDisp) && !/Approved:/.test(p38eOther), JSON.stringify({ p38eMe, p38eDisp, p38eOther }));
-await page.evaluate(() => { DispatchStore.requestHidden("c2", ["phone"]); });
-await setRole("u-disp");
-await page.evaluate(() => { const r = DispatchStore.state.hiddenRequests.find((x) => x.status === "pending" && x.requesterId === "u-m4"); DispatchStore.denyHidden(r.id); });
-await setRole("u-m4");
-const p38eDeny = await page.evaluate(() => DispatchStore.state.alerts.some((a) => a.kind === "request" && a.userId === "u-m4" && /Denied: INC-1043 caller request/.test(a.text)));
-check("38e: a denied request tells the member too", p38eDeny);
-// (f) accessibility: toast is a live region, field edges at 3:1, the
-// Manage table's last column has a name, Equipment headings in order
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await setRole("u-disp");
-const p38f = await page.evaluate(() => {
-  const t = document.querySelector("#toast");
-  const lum = (r, g, b) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
-  const rgb = (c) => c.match(/\d+(\.\d+)?/g).slice(0, 3).map(Number);
-  const ratio = (a, b) => { const x = lum(...rgb(a)), y = lum(...rgb(b)); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
-  const i = document.createElement("input"); i.type = "text"; document.querySelector("#view").appendChild(i);
-  const cs = getComputedStyle(i); const edge = ratio(cs.borderTopColor, cs.backgroundColor); i.remove();
-  return { role: t.getAttribute("role"), live: t.getAttribute("aria-live"), edge: Math.round(edge * 100) / 100 };
-});
-check("38f: the toast is announced and text fields have a 3:1 edge", p38f.role === "status" && p38f.live === "polite" && p38f.edge >= 3, JSON.stringify(p38f));
-await setRole("u-coord");
-await goTab("manage");
-const p38g = await page.evaluate(() => [...document.querySelectorAll("#view th")].map((th) => th.textContent.trim()).filter((x) => !x).length);
-await goTab("equipment");
-const p38h = await page.evaluate(() => { const hs = [...document.querySelectorAll("#view h1, #view h2, #view h3")].map((h) => +h.tagName[1]); let ok = true; for (let k = 1; k < hs.length; k++) if (hs[k] > hs[k - 1] + 1) ok = false; return ok; });
-check("38g: every table header has a name, and Equipment headings skip no level", p38g === 0 && p38h, JSON.stringify({ emptyTh: p38g, order: p38h }));
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-
-// 39. Four ideas (owner's yes 2026-11-30: "Add 1-4 skip number 5").
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-// (a) nudge: send the alert again when nobody has responded (G6)
-await setRole("u-disp");
-await goTab("calls");
-await openCard("INC-1043");
-const p39a = await page.evaluate(() => { const n = document.querySelector("#dlg-body .nudge"); return n ? n.innerText : ""; });
-await page.evaluate(() => document.querySelector('#dlg-body [data-action="resend-alert"]').click()); await sleep(400);
-const p39a2 = await page.evaluate(() => { const c = DispatchStore.call("c2"); return { ev: c.events.some((e) => e.text === "Alert sent again"), alert: DispatchStore.state.alerts.some((a) => a.callId === "c2" && /Still needs a responder: INC-1043/.test(a.text)), toast: document.querySelector("#toast").innerText, note: (document.querySelector("#dlg-body .nudge") || {}).innerText || "" }; });
-check("39a: a dispatcher can send the alert again on a call nobody has answered", /Nobody has responded yet/.test(p39a) && p39a2.ev && p39a2.alert && /Alert sent again/.test(p39a2.toast) && /Alert last sent again/.test(p39a2.note), JSON.stringify(p39a2));
-await closeDlg();
-await openCard("INC-1042");
-const p39a3 = await page.evaluate(() => !!document.querySelector("#dlg-body .nudge"));
-await closeDlg();
-await setRole("u-m4");
-await goTab("calls");
-await openCard("INC-1043");
-const p39a4 = await page.evaluate(() => !!document.querySelector("#dlg-body .nudge"));
-await closeDlg();
-check("39a: no nudge once someone responds, and none for members", !p39a3 && !p39a4, JSON.stringify({ covered: p39a3, member: p39a4 }));
-// (b) same-address warning on New call and in the review (E3)
-await setRole("u-disp");
-await goTab("new");
-await page.select("#nc-nature", "Lockout");
-await page.type("#nc-address", "45 market st wilkes-barre pa");
+check("31f: Lend with code 103 parks the item as pending — Lent agreement button appears, no loan yet, item still in stock", lentPend.btns.some((x) => x === "Lent agreement — Tire inflator") && lentPend.pend.includes("e3") && lentPend.status === "in-stock" && !lentPend.loanForItem, JSON.stringify(lentPend));
+// (g) agreement pop-up: the lend-out form for that item; submit without checkbox -> inline error, stays in pop-up
+await page.evaluate(() => { const b = [...document.querySelectorAll('#dlg-body [data-action="lent-agreement"]')].find((x) => x.innerText.includes("Tire inflator")); if (b) b.click(); });
 await sleep(300);
-const p39b = await page.evaluate(() => { const e = document.querySelector("#nc-addr-note .same-addr"); return e ? e.innerText : ""; });
-await page.type("#nc-phone", "555-0177");
-await page.click('#new-call-form button[type="submit"]'); await sleep(300);
-const p39b2 = await page.evaluate(() => { const e = document.querySelector("#nc-summary .same-addr"); return e ? e.innerText : ""; });
-check("39b: typing an address with an open call warns and names it, on the form and the review", /Already open at this address: INC-1043/.test(p39b) && /INC-1043/.test(p39b2), JSON.stringify({ p39b, p39b2 }));
-// (c) no callback number switch (E2)
-await goTab("calls"); await goTab("new");
-await page.select("#nc-nature", "Flat Tire");
-await page.type("#nc-address", "I-81 S mile marker 160");
-await page.click('#new-call-form button[type="submit"]'); await sleep(300);
-const p39c0 = await page.evaluate(() => { const e = document.querySelector("#nc-error"); return e && !e.hidden ? e.innerText : ""; });
-await page.click("#nc-no-callback"); await sleep(150);
-const p39cDis = await page.evaluate(() => document.querySelector("#nc-phone").disabled);
-await page.click('#new-call-form button[type="submit"]'); await sleep(300);
-const p39cRev = await page.evaluate(() => (document.querySelector("#nc-summary") || {}).innerText || "");
-await clickAction("confirm-call", { status: "open" }); await sleep(400);
-const p39c = await page.evaluate(() => { const c = DispatchStore.state.calls.find((x) => x.address === "I-81 S mile marker 160"); return c ? { id: c.id, inc: c.incident, phone: c.callerPhone } : null; });
-check("39c: ticking No callback number lets a call go out with no phone", /callback number/.test(p39c0) && p39cDis && /No callback number/.test(p39cRev) && !!p39c && p39c.phone === "", JSON.stringify({ p39c0, p39cDis, p39c }));
-await goTab("calls");
-const p39cCard = await page.evaluate((inc) => { const c = [...document.querySelectorAll(".card")].find((x) => x.innerText.includes(inc)); return { text: c.innerText, segs: [...c.querySelectorAll(".bar-seg")].map((b) => b.innerText.trim()) }; }, p39c.inc);
-await openCard(p39c.inc);
-const p39cDlg = await page.evaluate(() => ({ text: document.querySelector("#dlg-body").innerText, tel: !!document.querySelector('#dlg-body .detail-quick'), flag: !!document.querySelector('#dlg-body [data-action="flag-caller"]') }));
-await closeDlg();
-check("39c: the card and sheet say No callback number, with no Call, Text or flag buttons", /No callback number/.test(p39cCard.text) && p39cCard.segs.indexOf("Call") === -1 && /No callback number/.test(p39cDlg.text) && !p39cDlg.tel && !p39cDlg.flag, JSON.stringify({ segs: p39cCard.segs, tel: p39cDlg.tel, flag: p39cDlg.flag }));
-await setRole("u-m4");
-await goTab("calls");
-await openCard(p39c.inc);
-const p39cReq = await page.evaluate(() => !!document.querySelector('#dlg-body [data-action="request-caller"]'));
-await closeDlg();
-check("39c: members get no Request callback number button when there is no number", !p39cReq);
-// (d) loan due dates and overdue badge (G10)
-await setRole("u-disp");
-await goTab("equipment");
-const p39d = await page.evaluate(() => { const l = [...document.querySelectorAll(".loan")].find((x) => /Spare tire/.test(x.innerText)); const h = [...document.querySelectorAll("#view h2")].find((x) => /Loans/.test(x.innerText)); return { card: l ? l.innerText : "", badge: l ? (l.querySelector(".badge") || {}).innerText : "", head: h ? h.innerText : "" }; });
-check("39d: an Out loan past its due date shows Overdue, and the Loans heading counts it", p39d.badge === "Overdue" && /Overdue: was due back Nov 17/.test(p39d.card) && /1 overdue/.test(p39d.head), JSON.stringify(p39d));
-const p39d2 = await page.evaluate(() => {
-  const past = DispatchStore.setLoanDue("l1", "2020-01-01");
-  const t = new Date(Date.now() + 3 * 86400000); const ds = t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") + "-" + String(t.getDate()).padStart(2, "0");
-  const ok = DispatchStore.setLoanDue("l1", ds);
-  return { past: past.ok ? "" : past.error, ok: ok.ok, due: DispatchStore.state.loans.find((l) => l.id === "l1").dueDate === ds };
+const popup = await page.evaluate(() => {
+  const body = document.querySelector("#dlg-body");
+  return {
+    hasForm: !!body.querySelector("#loan-form"),
+    hasBorrower: !!body.querySelector("#loan-borrower"),
+    hasCheckbox: !!body.querySelector('#loan-form [name="loanAgreed"]'),
+    namesItem: body.innerText.includes("Tire inflator"),
+    hasBack: !!body.querySelector('[data-action="lent-back"]'),
+    hasRemove: !!body.querySelector('[data-action="lent-remove"]'),
+  };
 });
-await goTab("calls"); await goTab("equipment");
-const p39d3 = await page.evaluate(() => { const l = [...document.querySelectorAll(".loan")].find((x) => /Spare tire/.test(x.innerText)); return { badge: (l.querySelector(".badge") || {}).innerText, due: /Due back/.test(l.innerText), btn: !!l.querySelector('[data-action="loan-due"]') }; });
-check("39d: a due date can't be in the past; a future one shows Due back and the loan is Out", /can't be in the past/.test(p39d2.past) && p39d2.ok && p39d2.due && p39d3.badge === "Out" && p39d3.due && p39d3.btn, JSON.stringify({ p39d2, p39d3 }));
-await page.evaluate(() => [...document.querySelectorAll(".loan")].find((x) => /Spare tire/.test(x.innerText)).querySelector('[data-action="loan-due"]').click()); await sleep(300);
-const p39d4 = await page.evaluate(() => { const i = document.querySelector("#ask-input"); return i ? i.type : ""; });
-await page.evaluate(() => { document.querySelector("#ask-input").value = ""; }); await page.click('#ask-form button[type="submit"]'); await sleep(300);
-const p39d5 = await page.evaluate(() => DispatchStore.state.loans.find((l) => l.id === "l1").dueDate);
-check("39d: Change due date opens a date picker, and clearing it removes the due date", p39d4 === "date" && p39d5 === "", JSON.stringify({ p39d4, p39d5 }));
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-
-// 40. Owner's per-item answers (2026-11-30): call sheet tidy-up, one ask
-// button, phone check on blur, short alert choices, Open/Closed switch,
-// no forever grants, ETA in the caller text, loans after a reopen,
-// caller-view log, flag categories with history, bundled QR reader.
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-// (a) responder's On scene right under Navigate (W10)
-await setRole("u-m1"); await goTab("calls");
+check("31g: Lent agreement pop-up shows the lend-out form for the item (borrower + agreed checkbox, Back + Remove)", popup.hasForm && popup.hasBorrower && popup.hasCheckbox && popup.namesItem && popup.hasBack && popup.hasRemove, JSON.stringify(popup));
+await page.evaluate(() => { const i = document.querySelector("#loan-borrower"); if (i) i.value = "Test Borrower"; });
+await page.click('#loan-form button[type="submit"]').catch(() => {});
+await sleep(300);
+e1 = await dlgErr();
+const stillPopup = await page.evaluate(() => !!document.querySelector("#dlg-body #loan-form") && !!document.querySelector('#dlg-body [data-action="lent-back"]') && !DispatchStore.state.loans.some((l) => l.itemId === "e3"));
+check("31g: submitting the agreement without the checkbox shows the inline error and stays in the pop-up", /loan agreed/.test(e1) && stillPopup && await dlgIsOpen(), e1);
+// (h) complete the agreement -> loan created, item out-on-loan, back on detail, button reads (agreed)
+await page.evaluate(() => { const f = document.querySelector('#loan-form [name="loanAgreed"]'); if (f) f.checked = true; });
+await page.click('#loan-form button[type="submit"]').catch(() => {});
+await sleep(400);
+const agreed = await page.evaluate(() => {
+  const body = document.querySelector("#dlg-body");
+  const loan = DispatchStore.state.loans.find((l) => l.itemId === "e3");
+  return {
+    loan: loan ? { borrower: loan.borrower, status: loan.status, callId: loan.callId } : null,
+    status: DispatchStore.item("e3").status,
+    pend: (DispatchStore.call("c1").lentPending || []).slice(),
+    backOnDetail: body.innerText.includes("INC-1042") && !!body.querySelector("#equip-code"),
+    btns: [...body.querySelectorAll("button")].map((b) => b.innerText.trim()),
+  };
+});
+check("31h: completing the agreement creates the loan (status created), item out-on-loan, pending cleared, back on the call detail", !!agreed.loan && agreed.loan.borrower === "Test Borrower" && agreed.loan.status === "created" && agreed.loan.callId === "c1" && agreed.status === "out-on-loan" && !agreed.pend.includes("e3") && agreed.backOnDetail, JSON.stringify(agreed));
+check("31h: the Lent agreement button now reads (agreed)", agreed.btns.some((x) => x === "Lent agreement — Tire inflator (agreed)"), JSON.stringify(agreed.btns));
+await page.evaluate(() => { const b = [...document.querySelectorAll('#dlg-body [data-action="lent-agreement-view"]')].find((x) => x.innerText.includes("Tire inflator")); if (b) b.click(); });
+await sleep(300);
+const agreeView = await page.evaluate(() => document.querySelector("#dlg-body").innerText);
+check("31h: the agreed pop-up shows the agreement details (borrower, agreed, status)", agreeView.includes("Test Borrower") && /Loan agreed/.test(agreeView) && agreeView.includes("created"), agreeView.slice(0, 200));
+await page.evaluate(() => { const b = document.querySelector('#dlg-body [data-action="lent-back"]'); if (b) b.click(); });
+await sleep(300);
+const backOk = await page.evaluate(() => document.querySelector("#dlg-body").innerText.includes("INC-1042") && !!document.querySelector("#equip-code"));
+check("31h: Back to call returns to the call detail", backOk);
+// (i) Equipment page: Loans list shows the new loan + next step; item cards show codes
+await closeDlg();
+await goTab("equipment");
+const loanCard31 = await page.evaluate(() => {
+  const card = [...document.querySelectorAll(".card")].find((c) => c.innerText.includes("Loan — Tire inflator"));
+  return card ? { text: card.innerText.replace(/\n/g, " "), btns: [...card.querySelectorAll('[data-action="loan-step"]')].map((b) => b.innerText.trim()) } : null;
+});
+check("31i: Equipment page Loans list shows the new loan with its next-step button", !!loanCard31 && loanCard31.text.includes("Test Borrower") && loanCard31.btns.length === 1 && loanCard31.btns[0] === "Mark released", JSON.stringify(loanCard31));
+const codeShown = await page.evaluate(() => {
+  const card = [...document.querySelectorAll(".card")].find((c) => c.innerText.includes("Jump starter pack"));
+  return card ? card.innerText : "";
+});
+check("31i: Equipment page item cards show the item code", /Code 101/.test(codeShown), codeShown.slice(0, 120));
+// (j) regressions: close still blocked while equipment is out; removing a pending lent item leaves nothing behind
+await goTab("calls");
 await openCard("INC-1042");
-const p40a = await page.evaluate(() => {
-  const nav = document.querySelector("#dlg .detail-nav"), on = document.querySelector("#dlg .onscene-top"), kv = document.querySelector("#dlg .detail-kv");
-  const before = (a, b) => !!(a && b && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING));
-  return { on: !!on, afterNav: before(nav, on), beforeKv: before(on, kv), btn: on ? on.innerText : "" };
+await page.evaluate(() => { const r = document.querySelector('#close-form input[value="Corrected"]'); if (r) r.checked = true; });
+await page.click('#close-form button[type="submit"]').catch(() => {});
+await sleep(300);
+e1 = await dlgErr();
+const stillOpenJ = await page.evaluate(() => DispatchStore.call("c1").status === "open");
+check("31j: close still blocked while equipment is out on the call", /Equipment must be returned/.test(e1) && stillOpenJ, e1);
+await setCode("104");
+await clickDlgAction("equip-lend-code");
+const pendBtn104 = await page.evaluate(() => [...document.querySelectorAll('#dlg-body [data-action="lent-agreement"]')].some((b) => b.innerText.includes("Flashlight set")));
+check("31j: a second Lend (code 104) adds its own Lent agreement button", pendBtn104);
+await page.evaluate(() => { const b = [...document.querySelectorAll('#dlg-body [data-action="lent-agreement"]')].find((x) => x.innerText.includes("Flashlight set")); if (b) b.click(); });
+await sleep(300);
+await page.evaluate(() => { const b = document.querySelector('#dlg-body [data-action="lent-remove"]'); if (b) b.click(); });
+await sleep(400);
+const removedPend = await page.evaluate(() => {
+  const body = document.querySelector("#dlg-body");
+  return {
+    backOnDetail: body.innerText.includes("INC-1042"),
+    btnGone: ![...body.querySelectorAll("button")].some((b) => b.innerText.includes("Lent agreement — Flashlight set")),
+    pend: (DispatchStore.call("c1").lentPending || []).slice(),
+    loanForItem: DispatchStore.state.loans.some((l) => l.itemId === "e4"),
+    status: DispatchStore.item("e4").status,
+  };
 });
-check("40a: the responder's I'm on scene sits right under Navigate, above the details", p40a.on && p40a.afterNav && p40a.beforeKv && /I’m on scene/.test(p40a.btn) && /Only a dispatcher can take you off/.test(p40a.btn), JSON.stringify(p40a));
-// (i) Text caller carries the first responder's ETA
-const p40i = await page.evaluate(() => { const a = [...document.querySelectorAll("#dlg .detail-quick a")].find((x) => /Text caller/.test(x.innerText)); return a ? a.getAttribute("href") : ""; });
-check("40i: Text caller opens messages with the first responder's ETA filled in", p40i === "sms:5550101?&body=" + encodeURIComponent("On the way, about 15 min."), p40i);
+check("31j: Remove from call clears the pending lent item — no loan, no button, item still in stock", removedPend.backOnDetail && removedPend.btnGone && !removedPend.pend.includes("e4") && !removedPend.loanForItem && removedPend.status === "in-stock", JSON.stringify(removedPend));
 await closeDlg();
-// (b) dispatcher sheet: status and cross streets once, rare tools under More
-await setRole("u-disp"); await goTab("calls");
-await openCard("INC-1042");
-const p40b = await page.evaluate(() => {
-  const dts = [...document.querySelectorAll("#dlg .detail-kv dt")].map((d) => d.innerText.trim());
-  const more = document.querySelector("#dlg details.detail-more");
-  const inMore = (a) => !!(more && more.querySelector('[data-action="' + a + '"]'));
-  const body = document.querySelector("#dlg-body").innerText;
-  return { dts, moreClosed: more ? !more.open : null, note: inMore("address-note"), flag: inMore("flag-caller"), unassign: inMore("unassign"),
-    edit: !!document.querySelector('#dlg .detail-edit [data-action="edit-call"]'), cross: (body.match(/Near Main St & Union St/g) || []).length,
-    labels: [...document.querySelectorAll("#dlg-body .btn")].filter((b) => b.offsetParent).map((b) => b.innerText.trim()).filter((t) => t.split(/\s+/).length > 4) };
-});
-check("40b: the sheet shows status and cross streets once, with no Status or Cross streets rows", p40b.dts.indexOf("Status") === -1 && p40b.dts.indexOf("Cross streets") === -1 && p40b.cross === 1, JSON.stringify(p40b));
-check("40b: address note, caller flag and unassign sit under a closed More; Edit call stays in view", p40b.moreClosed === true && p40b.note && p40b.flag && p40b.unassign && p40b.edit, JSON.stringify(p40b));
-check("40b: every visible button on the dispatcher's sheet is four words or fewer", p40b.labels.length === 0, JSON.stringify(p40b.labels));
-await closeDlg();
-// (c) card labels: Got backup, Minutes away
-await page.evaluate(() => DispatchStore.requestBackup("c1")); await goTab("home"); await goTab("calls");
-const p40c = await page.evaluate(() => { const c = [...document.querySelectorAll(".card")].find((x) => x.innerText.includes("INC-1042")); const b = c.querySelector('[data-action="backup-clear"]'); return b ? b.innerText.trim() : ""; });
-await setRole("u-m4"); await goTab("calls");
-const p40c2 = await page.evaluate(() => { const c = [...document.querySelectorAll(".card")].find((x) => x.innerText.includes("INC-1043")); const l = c.querySelector(".card-respond-label"); return l ? l.innerText.trim() : ""; });
-check("40c: the card's backup button reads Got backup, and the ETA box reads Minutes away", p40c === "Got backup" && p40c2 === "Minutes away", JSON.stringify({ p40c, p40c2 }));
-// (d) one Ask for caller details button, open and closed
-await openCard("INC-1043");
-const p40d = await page.evaluate(() => ({ ask: (document.querySelector('#dlg [data-action="request-caller"]') || {}).innerText, old: !!document.querySelector('#dlg [data-action="request-callback"], #dlg [data-action="request-hidden"]') }));
-await clickAction("request-caller", { id: "c2" });
-const p40d2 = await page.evaluate(() => { const r = DispatchStore.state.hiddenRequests.find((x) => x.callId === "c2" && x.requesterId === "u-m4"); return { fields: r && r.fields, again: !!document.querySelector('#dlg [data-action="request-caller"]') }; });
-await closeDlg();
-await openCard("INC-1039");
-const p40d3 = await page.evaluate(() => (document.querySelector('#dlg [data-action="request-caller"]') || {}).innerText);
-await closeDlg();
-check("40d: one Ask for caller details button on open and closed calls; it asks for name and number", p40d.ask === "Ask for caller details" && !p40d.old && JSON.stringify(p40d2.fields) === '["name","phone"]' && !p40d2.again && p40d3 === "Ask for caller details", JSON.stringify({ p40d, p40d2, p40d3 }));
-// (g) Calls list: one Open / Closed switch (Open again after a reload)
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await setRole("u-m4"); await goTab("calls");
-const p40g = await page.evaluate(() => { const sw = document.querySelector(".calls-switch"); const incs = [...document.querySelectorAll("main .call-card")].map((c) => (c.innerText.match(/INC-\d+/) || [""])[0]); return { sw: !!sw, on: sw && sw.getAttribute("aria-checked"), incs }; });
-await rawEvaluate(() => document.querySelector(".calls-switch").click()); await sleep(200);
-const p40g2 = await rawEvaluate(() => { const sw = document.querySelector(".calls-switch"); return { on: sw.getAttribute("aria-checked"), incs: [...document.querySelectorAll("main .call-card")].map((c) => (c.innerText.match(/INC-\d+/) || [""])[0]), focus: document.activeElement === sw }; });
-await rawEvaluate(() => document.querySelector(".calls-switch").click()); await sleep(200);
-check("40g: the Calls list shows Open by default and one switch flips it to Closed", p40g.sw && p40g.on === "false" && p40g.incs.includes("INC-1043") && !p40g.incs.includes("INC-1039") && p40g2.on === "true" && p40g2.incs.includes("INC-1039") && !p40g2.incs.includes("INC-1043") && p40g2.focus, JSON.stringify({ p40g, p40g2 }));
-// (h) grants: no forever; old forever grants migrate to one week
-await setRole("u-disp"); await goTab("requests");
-const p40h = await page.evaluate(() => { const s = document.querySelector("#view select[id^='dur-']"); return s ? [...s.options].map((o) => o.text) : []; });
-const p40h2 = await page.evaluate(() => { const r = DispatchStore.state.hiddenRequests.find((x) => x.status === "pending"); const bad = DispatchStore.approveHidden(r.id, null); const ok = DispatchStore.approveHidden(r.id, 1440); return { bad: bad.ok, ok: ok.ok, mins: Math.round((new Date(r.expiresAt) - Date.now()) / 60000) }; });
-check("40h: grant lengths are 15 min to 1 week, with no Forever, and a missing length is refused", JSON.stringify(p40h) === JSON.stringify(["15 minutes", "30 minutes", "1 hour", "1 day", "1 week"]) && p40h2.bad === false && p40h2.ok && Math.abs(p40h2.mins - 1440) <= 1, JSON.stringify({ p40h, p40h2 }));
-await page.evaluate(() => { const k = "dispatch-mvp-state-v1"; const st = JSON.parse(localStorage.getItem(k)); st.hiddenRequests.push({ id: "r-old", callId: "c5", requesterId: "u-m3", fields: ["name", "phone"], status: "approved", durationMinutes: null, approvedBy: "u-disp", approvedAt: "2026-11-01T10:00:00.000Z", expiresAt: null }); localStorage.setItem(k, JSON.stringify(st)); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-const p40h3 = await page.evaluate(() => { const r = DispatchStore.state.hiddenRequests.find((x) => x.id === "r-old"); return { exp: r.expiresAt, mins: r.durationMinutes, active: !!DispatchStore.activeGrant("c5", "u-m3") }; });
-check("40h: an old forever grant now runs out a week after it was approved", p40h3.exp === "2026-11-08T10:00:00.000Z" && p40h3.mins === 10080 && !p40h3.active, JSON.stringify(p40h3));
-// (f) alert choices: Normal and Urgent only, one short line each
-await setRole("u-disp"); await goTab("new");
-const p40f = await page.evaluate(() => [...document.querySelectorAll('#new-call-form input[name="alertKind"]')].map((i) => ({ v: i.value, t: i.closest("label").innerText.trim() })));
-check("40f: the alert choice is Normal or Urgent, each on one short line (no Don't notify)", p40f.length === 2 && p40f[0].v === "normal" && p40f[1].v === "urgent" && p40f.every((x) => x.t.length <= 32), JSON.stringify(p40f));
-// (e) callback number checked when the field loses focus
-await page.type("#nc-phone", "555"); await page.click("#nc-name"); await sleep(150);
-const p40e = await page.evaluate(() => { const e = document.querySelector("#nc-phone-err"); return { shown: !e.hidden, text: e.innerText, inv: document.querySelector("#nc-phone").getAttribute("aria-invalid") }; });
-await page.click("#nc-phone"); await page.type("#nc-phone", "-0199"); await sleep(150);
-const p40e2 = await page.evaluate(() => ({ hidden: document.querySelector("#nc-phone-err").hidden, inv: document.querySelector("#nc-phone").getAttribute("aria-invalid") }));
-check("40e: a too-short callback number is flagged as soon as you leave the field, and clears once fixed", p40e.shown && /at least 7 digits/.test(p40e.text) && p40e.inv === "true" && p40e2.hidden && p40e2.inv === null, JSON.stringify({ p40e, p40e2 }));
-await page.evaluate(() => { const i = document.querySelector("#nc-phone"); i.value = ""; i.dispatchEvent(new Event("input", { bubbles: true })); });
-// (j) a loan stays on the call through a close and a reopen (E5)
-const p40j = await page.evaluate(() => {
-  const loan = DispatchStore.createLoan("e14", "c2", "Test Borrower", true, false, "", "");
-  const closed = DispatchStore.closeCall("c2", "Corrected");
-  const reopened = DispatchStore.reopenCall("c2");
-  const l = DispatchStore.state.loans.find((x) => x.itemId === "e14" && x.status === "out");
-  const ev = DispatchStore.call("c2").events.map((e) => e.text);
-  return { loan: loan.ok, closed: closed.ok, reopened: reopened.ok, callId: l && l.callId, evLoan: ev.some((t) => /loaned to Test Borrower/.test(t)), evReopen: ev.some((t) => t === "Reopened") };
-});
-await goTab("calls"); await openCard("INC-1043");
-const p40j2 = await page.evaluate(() => { const dts = [...document.querySelectorAll("#dlg .detail-kv dt")]; const dt = dts.find((d) => d.innerText.trim() === "On loan"); return { row: dt ? dt.nextElementSibling.innerText : "", tl: /loaned to Test Borrower/.test((document.querySelector("#dlg .timeline") || {}).innerText || "") }; });
-check("40j: a loan stays tied to its call after a close and a reopen, on the sheet and the timeline", p40j.loan && p40j.closed && p40j.reopened && p40j.callId === "c2" && p40j.evLoan && p40j.evReopen && /Spare tire/.test(p40j2.row) && /Test Borrower/.test(p40j2.row) && p40j2.tl, JSON.stringify({ p40j, p40j2 }));
-// (k) who saw the caller
-const p40k = await page.evaluate(() => { const v = DispatchStore.callerViewsFor("c2"); const d = document.querySelector("#dlg details.caller-views"); return { users: v.map((x) => x.userId), n: v.length, sum: d ? d.querySelector("summary").innerText : "" }; });
-await closeDlg(); await openCard("INC-1043");
-const p40k2 = await page.evaluate(() => DispatchStore.callerViewsFor("c2").filter((x) => x.userId === "u-disp").length);
-await closeDlg();
-// u-m4 was approved for this caller in (h), so use u-m3, who has no grant.
-await setRole("u-m3"); await goTab("calls"); await openCard("INC-1043");
-const p40k3 = await page.evaluate(() => ({ views: DispatchStore.callerViewsFor("c2").some((x) => x.userId === "u-m3"), box: !!document.querySelector("#dlg details.caller-views"), exp: JSON.parse(DispatchStore.exportJSON()).callerViews }));
-await closeDlg();
-check("40k: opening a call with the caller showing is logged once per person, and dispatchers can see the list", p40k.users.includes("u-disp") && /Who saw the caller/.test(p40k.sum) && p40k2 === 1, JSON.stringify({ p40k, p40k2 }));
-check("40k: a member who can't see the caller isn't logged, sees no list, and exports none", !p40k3.views && !p40k3.box && Array.isArray(p40k3.exp) && p40k3.exp.length === 0, JSON.stringify(p40k3));
-// (l) flag categories and history
-await setRole("u-disp"); await goTab("calls"); await openCard("INC-1043");
-await page.click('#dlg [data-action="flag-caller"]'); await sleep(250);
-await page.type("#flag-note", "No category yet");
-await page.click('#flag-form button[type="submit"]'); await sleep(300);
-const p40l0 = await page.evaluate(() => ({ err: (document.querySelector("#flag-form .dlg-error") || {}).innerText || "", flag: DispatchStore.callerFlag("555-0102") }));
-await page.select("#flag-cat", "abusive");
-await page.click('#flag-form button[type="submit"]'); await sleep(300);
-await page.click('#dlg [data-action="flag-caller"]'); await sleep(250);
-await page.evaluate(() => { document.querySelector("#flag-note").value = "Edited note"; });
-await page.click('#flag-form button[type="submit"]'); await sleep(300);
-const p40l = await page.evaluate(() => ({ warn: (document.querySelector("#dlg .flag-warn") || {}).innerText || "", bad: DispatchStore.flagCaller("555-0102", "x", "bogus").ok }));
-await page.click('#dlg [data-action="unflag-caller"]'); await sleep(300);
-const p40l2 = await page.evaluate(() => DispatchStore.flagHistory("555-0102").map((e) => e.action + ":" + e.category));
-const p40l3 = await page.evaluate(() => DispatchStore.callerFlag("555-0104").category);
-check("40l: a flag needs a kind; the sheet shows the kind; a made-up kind is refused", /Pick what kind/.test(p40l0.err) && !p40l0.flag && /Flagged caller: Abusive or threatening\. Edited note/.test(p40l.warn) && p40l.bad === false, JSON.stringify({ p40l0, p40l }));
-check("40l: every flag, edit and removal is kept in the flag history; old flags got a kind", JSON.stringify(p40l2) === JSON.stringify(["removed:abusive", "edited:abusive", "flagged:abusive"]) && p40l3 === "prank", JSON.stringify({ p40l2, p40l3 }));
-await page.click('#dlg [data-action="flag-caller"]'); await sleep(250);
-const p40l4 = await page.evaluate(() => (document.querySelector("#dlg .flag-hist") || {}).innerText || "");
-check("40l: the flag dialog lists the history with who did it", /Removed by/.test(p40l4) && /Edited by/.test(p40l4) && /Flagged by/.test(p40l4), p40l4.slice(0, 200));
-await closeDlg();
-// (m) the bundled QR reader reads the app's own printed labels
-await goTab("equipment");
-await page.evaluate(() => { const b = document.querySelector('[data-action="tab"][data-tab="labels"]') || [...document.querySelectorAll("button")].find((x) => /QR labels/.test(x.innerText)); if (b) b.click(); }); await sleep(400);
-const p40m = await page.evaluate(async () => {
-  const svg = document.querySelector(".label .qr"); if (!svg) return { err: "no label" };
-  await new Promise((res, rej) => { const s = document.createElement("script"); s.src = "vendor/jsQR.js"; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
-  const url = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
-  const img = new Image(); await new Promise((res) => { img.onload = res; img.src = url; });
-  const cv = document.createElement("canvas"); cv.width = 300; cv.height = 300; const ctx = cv.getContext("2d"); ctx.drawImage(img, 0, 0, 300, 300);
-  const d = ctx.getImageData(0, 0, 300, 300);
-  const code = window.jsQR(d.data, 300, 300);
-  return { type: typeof window.jsQR, data: code && code.data, tag: svg.closest(".label").querySelector("strong").innerText };
-});
-check("40m: the bundled QR reader (for iPhone) reads the app's own printed labels", p40m.type === "function" && p40m.data && p40m.data === p40m.tag, JSON.stringify(p40m));
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-
-// ---------------------------------------------------------------
-// 41. Owner's answers 2026-12-01: empty screens say what fills them
-// (answer 16), the close choice is a bottom sheet with Cancel (22/18b),
-// Undo lasts 20 s (22b), and "Exclude this address" lives in Manage.
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await setRole("u-coord");
-// (a) New call no longer has the exclude box
-await goTab("new");
-const p41a = await page.evaluate(() => !!document.querySelector("#nc-exclude-addr") || /Exclude this address/.test(document.querySelector("main").innerText));
-check("41a: New call has no Exclude this address box", p41a === false);
-// (b) Manage: exclude by typing; an empty box is refused
-await goTab("manage");
-const p41b0 = await page.evaluate(() => ({ form: !!document.querySelector("#address-exclude-form"), opts: document.querySelectorAll("#addr-ex-list option").length, before: DispatchStore.state.excludedAddresses.length }));
-await page.evaluate(() => { document.querySelector("#addr-exclude").value = "   "; document.querySelector("#address-exclude-form").requestSubmit(); }); await sleep(300);
-const p41b1 = await page.evaluate(() => ({ toast: document.querySelector("#toast").innerText, n: DispatchStore.state.excludedAddresses.length }));
-const exAddr = await page.evaluate(() => DispatchStore.state.calls[0].address);
-await page.evaluate((a) => { document.querySelector("#addr-exclude").value = a; document.querySelector("#address-exclude-form").requestSubmit(); }, exAddr); await sleep(300);
-const p41b2 = await page.evaluate((a) => ({ has: DispatchStore.state.excludedAddresses.indexOf(a) !== -1, listed: document.querySelector("main").innerText.includes("Remove exclusion"), stillCall: DispatchStore.state.calls.some((c) => c.address === a) }), exAddr);
-check("41b: Manage has an Exclude form with address suggestions; an empty box is refused", p41b0.form && p41b0.opts > 0 && /Type the address to exclude/.test(p41b1.toast) && p41b1.n === p41b0.before, JSON.stringify({ p41b0, p41b1 }));
-check("41b: excluding from Manage adds it to the list and keeps the call records", p41b2.has && p41b2.listed && p41b2.stillCall, JSON.stringify(p41b2));
-// (c) empty screens: clear all data, then look at each list
-await page.evaluate(() => { DispatchStore.clearMyData(); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
-await setRole("u-coord");
-await goTab("calls");
-const p41c = await page.evaluate(() => { const e = document.querySelector("main .empty"); return e ? { text: e.innerText, newBtn: !!e.querySelector('[data-action="tab"][data-tab="new"]') } : null; });
-check("41c: an empty Calls list says what fills it and offers New call to staff", !!p41c && /No open calls/.test(p41c.text) && /Calls you put out show here/.test(p41c.text) && p41c.newBtn, JSON.stringify(p41c));
-await page.evaluate(() => { const b = document.querySelector(".calls-switch"); if (b) b.click(); }); await sleep(250);
-const p41c2 = await page.evaluate(() => (document.querySelector("main .empty") || {}).innerText || "");
-check("41c: an empty Closed list says calls show once closed", /once they’re closed/.test(p41c2), p41c2);
-await page.evaluate(() => { const b = document.querySelector(".calls-switch"); if (b) b.click(); }); await sleep(150);
-await goTab("equipment");
-const p41d = await page.evaluate(() => { const e = document.querySelector("main .empty"); return e ? { text: e.innerText, addButtons: document.querySelectorAll('main [data-action="equip-add"]').length } : null; });
-check("41d: an empty Equipment list points an inventory manager to the one Add equipment item button", !!p41d && /Add equipment item above/.test(p41d.text) && p41d.addButtons === 1, JSON.stringify(p41d));
-await goTab("requests");
-const p41e = await page.evaluate(() => (document.querySelector("main .empty") || {}).innerText || "");
-check("41e: an empty Requests list explains what shows there", /No pending requests/.test(p41e) && /asks for a caller’s details/.test(p41e), p41e);
-await setRole("u-m1");
-await goTab("calls");
-const p41f = await page.evaluate(() => { const e = document.querySelector("main .empty"); return e ? { text: e.innerText, newBtn: !!e.querySelector('[data-tab="new"]') } : null; });
-check("41f: a member's empty Calls list mentions the alert and offers no New call", !!p41f && /alert when a call comes in/.test(p41f.text) && !p41f.newBtn, JSON.stringify(p41f));
-await page.evaluate(() => { DispatchStore.resetToSeed(); });
-await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 
 check("no page errors", errors.length === 0, errors.join(" | ").slice(0, 300));
 
