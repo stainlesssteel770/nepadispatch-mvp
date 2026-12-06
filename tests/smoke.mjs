@@ -150,7 +150,7 @@ await sleep(300);
 t = await page.evaluate(() => { const w = document.querySelector("#close-form .close-warn"); const b = document.querySelector('#close-form button[type="submit"]'); return (w ? w.innerText : "") + " | " + (b ? b.innerText : ""); });
 check("close form warns about equipment still out", /Still out on this call:.*Hydraulic jack/.test(t) && /Return equipment and close/.test(t), t);
 // close form now needs an outcome picked (none pre-selected)
-await page.evaluate(() => { document.querySelector('#close-form input[value="Corrected"]').checked = true; });
+await page.evaluate(() => { document.querySelector('#close-outcome').value = "Corrected"; });
 await page.click('#close-form button[type="submit"]');
 await sleep(400);
 const c4 = await page.evaluate(() => { const c = DispatchStore.state.calls.find((x) => x.incident === "INC-1042"); const j = DispatchStore.state.equipment.find((e) => e.name === "Hydraulic jack"); return { st: c.status, out: c.equipmentOut.length, jack: j.status }; });
@@ -520,15 +520,16 @@ await goTab("calls");
 await openCard("INC-1043");
 const closeInfo = await page.evaluate(() => {
   const f = document.querySelector("#close-form");
-  return { checked: f.querySelectorAll('input[type="radio"]:checked').length, text: f.innerText };
+  const sel = f.querySelector("#close-outcome");
+  return { radios: f.querySelectorAll('input[type="radio"]').length, value: sel ? sel.value : null, texts: sel ? [...sel.options].map((o) => o.textContent) : [] };
 });
-check("2: close form has no pre-selected outcome and friendly labels", closeInfo.checked === 0 && closeInfo.text.includes("Fixed on scene") && !closeInfo.text.includes("OnTheWay"), closeInfo.text.slice(0, 200));
+check("2: close form has no pre-selected outcome and friendly labels", closeInfo.radios === 0 && closeInfo.value === "" && closeInfo.texts.some((tx) => tx.includes("Fixed on scene")) && !closeInfo.texts.some((tx) => tx.includes("OnTheWay")), JSON.stringify(closeInfo).slice(0, 200));
 await page.click('#close-form button[type="submit"]');
 await sleep(300);
 e1 = await page.evaluate(() => { const e = document.querySelector("#close-form .dlg-error"); return e ? e.innerText : ""; });
 const stillOpen2 = await page.evaluate(() => DispatchStore.call("c2").status === "open");
 check("2: closing with no outcome shows inline error, call stays open", /Pick one of the seven|Pick how/.test(e1) && stillOpen2, e1);
-await page.evaluate(() => { document.querySelector('#close-form input[value="Corrected"]').checked = true; });
+await page.evaluate(() => { document.querySelector('#close-outcome').value = "Corrected"; });
 await page.click('#close-form button[type="submit"]');
 await sleep(400);
 const closedOk = await page.evaluate(() => { const c = DispatchStore.call("c2"); return c.status === "closed" && c.outcome === "Corrected"; });
@@ -939,7 +940,7 @@ await sleep(400);
 await setRole("u-disp");
 await goTab("calls");
 await openCard("INC-1043");
-await page.evaluate(() => { document.querySelector('#close-form input[value="NotCorrected"]').checked = true; });
+await page.evaluate(() => { document.querySelector('#close-outcome').value = "NotCorrected"; });
 await page.click('#close-form button[type="submit"]');
 await sleep(400);
 const closedNC = await page.evaluate(() => { const c = DispatchStore.call("c2"); return c.status === "closed" && c.outcome === "NotCorrected"; });
@@ -1720,8 +1721,8 @@ const swOk = await page.evaluate(async () => {
   const keys = await cache.keys();
   return { supported: true, active: !!reg.active, caches: names, entries: keys.map((k) => { const u = new URL(k.url); return (u.pathname.split("/").pop() || "root") + u.search; }) };
 });
-check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261205-lentagree"), JSON.stringify(swOk));
-check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261205-lentagree", "app.js?v=20261205-lentagree", "seed.js?v=20261205-lentagree", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
+check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261206-closedropdown"), JSON.stringify(swOk));
+check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261206-closedropdown", "app.js?v=20261206-closedropdown", "seed.js?v=20261206-closedropdown", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
 await page.setOfflineMode(true);
 await page.reload({ waitUntil: "domcontentloaded" });
 await sleep(600);
@@ -3666,7 +3667,7 @@ await page.click('#dlg [data-action="equip-picker"]'); await sleep(250);
 await page.type("#eq-code", "EQ-801"); await sleep(200);
 await page.click('#equip-code-form button[name="via"][value="lend"]'); await sleep(300);
 const p42h0 = await page.evaluate(() => DispatchStore.call("c2").lentPending.length);
-await page.evaluate(() => { document.querySelector('#close-form input[value="Corrected"]').checked = true; });
+await page.evaluate(() => { document.querySelector('#close-outcome').value = "Corrected"; });
 await page.click('#close-form button[type="submit"]'); await sleep(400);
 const p42h = await page.evaluate(() => { const c = DispatchStore.call("c2"); const it = DispatchStore.state.equipment.find((e) => e.name === "Test Lent Gear"); return { status: c.status, pending: c.lentPending.length, loans: DispatchStore.state.loans.filter((l) => l.itemId === it.id).length, item: it.status }; });
 check("42h: closing a call drops its pending lent items — no loan is created", p42h0 === 1 && p42h.status === "closed" && p42h.pending === 0 && p42h.loans === 0 && p42h.item === "in-stock", JSON.stringify(p42h));
@@ -3685,6 +3686,30 @@ await page.evaluate(() => { DispatchApp.addEquipByCode("c1", "EQ-101"); });
 await sleep(300);
 const p42i2 = await page.evaluate(() => ({ status: DispatchStore.item("e1").status, out: DispatchStore.call("c1").equipmentOut.includes("e1") }));
 check("42i: the scan code path routes by kind — a loan number parks the item, a call number checks it out", p42i1.pending.includes("e14") && p42i1.status === "in-stock" && p42i2.status === "out-on-call" && p42i2.out, JSON.stringify({ p42i1, p42i2 }));
+await closeDlg();
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+
+// 43. Close outcome is a dropdown (owner ask 2026-12-06): a select
+// with a placeholder, the seven outcomes in order with friendly
+// "Name — description" text, and no radio tiles left in the form.
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+await setRole("u-disp"); await goTab("calls"); await openCard("INC-1042");
+const dd = await page.evaluate(() => {
+  const f = document.querySelector("#close-form");
+  const sel = f ? f.querySelector("#close-outcome") : null;
+  return {
+    hasSelect: !!sel,
+    radios: f ? f.querySelectorAll('input[type="radio"]').length : -1,
+    tiles: f ? f.querySelectorAll(".tile").length : -1,
+    value: sel ? sel.value : null,
+    height: sel ? sel.getBoundingClientRect().height : 0,
+    opts: sel ? [...sel.options].map((o) => ({ v: o.value, t: o.textContent, dis: o.disabled, sel: o.selected })) : []
+  };
+});
+check("43a: close form offers outcomes in a dropdown, no radio tiles left", dd.hasSelect && dd.radios === 0 && dd.tiles === 0, JSON.stringify(dd).slice(0, 200));
+check("43b: dropdown lists the placeholder then all 7 outcomes in order with friendly labels", dd.opts.length === 8 && dd.opts[0].v === "" && dd.opts.slice(1).map((o) => o.v).join(",") === "Received,OnTheWay,NeedsCoordinator,Interstate,NotCorrected,Corrected,Cancelled" && dd.opts[6].t === "Corrected — Fixed on scene — caller is good to go" && dd.opts.every((o, i) => i === 0 || o.t.includes(" — ")), JSON.stringify(dd.opts).slice(0, 300));
+check("43c: placeholder is the default — no outcome pre-chosen", dd.value === "" && dd.opts[0].sel && dd.opts[0].dis, JSON.stringify(dd.opts[0] || {}));
+check("43d: outcome dropdown meets the 48px touch target", dd.height >= 48, String(dd.height));
 await closeDlg();
 await page.evaluate(() => { DispatchStore.resetToSeed(); });
 

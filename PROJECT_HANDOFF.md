@@ -61,6 +61,8 @@ New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer loo
 
 Lent agreement flow (2026-12-05, owner ask): loan items now lend from the equipment picker itself — a loan item in stock gets a Lend button (and the code box a Lend button beside Add), which parks the item on the call as a lent item; the call sheet's "Lent agreement — <item>" button then opens the loan form for that item alone, and a made loan's button reads "(agreed)" and opens the agreement read-only. The inline loan form on the call sheet is gone. Built on top of the restored redesign tree; PUSHED 2026-12-05 (commit 48cc48a1) and live-verified (remote tree diffed against local before the push — only the 7 intended files changed). `?v=20261205-lentagree`, 401/401 smoke checks. See "Lent agreement flow — 2026-12-05" below.
 
+Close outcome dropdown (2026-12-06, owner ask): the "Close this call" outcomes are now a dropdown menu instead of radio tiles — a labelled select with a "Choose an outcome…" placeholder and the seven outcomes as "Name — description" options; nothing else in the close form changed. PUSHED 2026-12-06 and live-verified (remote tree diffed against local before the push — only the 6 intended files changed). `?v=20261206-closedropdown`, 405/405 smoke checks. See "Close outcome dropdown — 2026-12-06" below.
+
 ## Architecture
 
 Plain HTML/CSS/JS, no build step, no framework, no network calls.
@@ -238,6 +240,8 @@ localStorage, with “Reset to fake seed data”, “Clear all my data”
 **Added 2026-11-29 (owner asks):** Equipment goes on a call by its own item number: the call sheet opens a picker to type the number, search, or scan the item's QR code (where the phone's browser supports it), instead of a button per item; each item has a unique number shown on the Equipment page. Dispatcher / coordinator / super-admin Home is a short summary of rows like the member Home; full cards stay on Calls. See "Equipment picker + staff Home — 2026-11-29".
 
 **Added 2026-12-05 (owner ask, confirmed "add on top" of the restored redesign):** the lend flow moves into the equipment picker. A loan item is lent from the picker (its row's Lend button, the code box's Lend button, or a QR scan, which routes by the item's kind) and waits on the call as a lent item (`lentPending`); the call sheet shows a "Lent agreement — <item>" button per waiting item, opening the loan form for that item alone (same fields as the old inline form), and "Lent agreement — <item> (agreed)" per loan made from the call, opening the agreement read-only. The inline loan form on the call sheet is removed. Closing a call drops waiting items (no loan was made); reopening does not restore them. See "Lent agreement flow — 2026-12-05".
+
+**Added 2026-12-06 (owner ask):** the call sheet's close outcomes are a dropdown, not radio tiles — a select with a "Choose an outcome…" placeholder (nothing pre-chosen, as before) and the seven outcomes in the same order, each option reading "Name — description" from OUTCOME_LABELS. Stored codes, the submit path, and the no-outcome inline error are unchanged. See "Close outcome dropdown — 2026-12-06".
 
 ## What was built
 
@@ -2749,3 +2753,49 @@ against.
 
 ### Asset version
 `20261205-lentagree`.
+
+## Close outcome dropdown — 2026-12-06
+
+Owner's ask (2026-12-06): "The close this call options should be a
+drop down menu."
+
+### Decided
+- The `#close-form` outcome radio tiles are replaced by a labelled
+  dropdown: `<label for="close-outcome">Outcome</label>` and
+  `<select id="close-outcome" name="outcome">`. The first option is
+  a disabled, pre-selected placeholder, "Choose an outcome…" with
+  value `""` — nothing is pre-chosen, as with the tiles. The seven
+  outcomes follow in the usual OUTCOMES order, each option's text
+  "Name — description" built from OUTCOME_LABELS (plain text; the
+  stored values are still the OUTCOMES codes).
+- Everything else in the form is unchanged: the still-out warning,
+  `data-equip-out`, the `#dlg-error` slot, and the submit button
+  ("Close call" / "Return equipment and close"). The submit
+  handler is untouched — FormData reads `name="outcome"` as
+  before, and the placeholder's `""` flows into the same path an
+  unchecked radio did: `Store.closeCall` rejects it with "Pick one
+  of the seven close outcomes." in the form's inline error slot.
+  No Store change.
+- The select uses the tree's existing form-control styling (the
+  global `select` rule: themed field background, chevron, 48px
+  min-height in light and dark) — no new CSS. The Normal/Urgent
+  tiles in the New call form and the My-stats tiles are not close
+  options and are unchanged.
+
+### Tests — 405/405
+- Retargeted, not weakened: the four places that checked a close
+  radio (equipment-out close in section 4, the Corrected close in
+  section 2, the NotCorrected close in 16-2, the close in 42h) now
+  set `#close-outcome`'s value; the same closes are exercised end
+  to end. Check 2's structure probe now reads the select (no
+  radios, value `""`, friendly option texts, no raw codes) and the
+  no-outcome submit still shows the inline error with the call
+  staying open.
+- New section 43 (4 checks): the form holds a `select#close-outcome`
+  and no radio inputs or tiles; the options are the placeholder
+  plus all seven outcomes in order with "Name — description"
+  texts; the placeholder is selected and disabled by default; the
+  rendered dropdown is 48px tall.
+
+### Asset version
+`20261206-closedropdown`.

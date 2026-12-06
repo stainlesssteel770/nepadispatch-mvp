@@ -2491,7 +2491,8 @@ function callDetailHTML(c) {
       var stillOut = c.equipmentOut.map(function (id) { var it = Store.item(id); return it ? equipLabel(it) : id; });
       h += '<section class="detail-sec"><h3>Close this call</h3><form id="close-form" class="outcomes" data-call="' + c.id + '"' + (stillOut.length ? ' data-equip-out="1"' : "") + ">" +
         (stillOut.length ? '<p class="close-warn" role="note">Still out on this call: ' + esc(stillOut.join(", ")) + ". Closing returns " + (stillOut.length === 1 ? "it" : "them") + " to stock.</p>" : "") +
-        OUTCOMES.map(function (o) { var L = OUTCOME_LABELS[o]; return '<label class="tile"><input type="radio" name="outcome" value="' + o + '"> <span><strong>' + L[0] + "</strong> — <span class=\"muted\">" + L[1] + "</span></span></label>"; }).join("") +
+        '<label for="close-outcome">Outcome</label><select id="close-outcome" name="outcome"><option value="" disabled selected>Choose an outcome…</option>' +
+        OUTCOMES.map(function (o) { var L = OUTCOME_LABELS[o]; return '<option value="' + o + '">' + esc(L[0]) + " — " + esc(L[1]) + "</option>"; }).join("") + "</select>" +
         '<div id="dlg-error" class="dlg-error" role="alert" hidden></div>' +
         '<div><button class="btn danger btn-block" type="submit">' + (stillOut.length ? "Return equipment and close" : "Close call") + "</button></div></form></section>";
     }
