@@ -6,14 +6,15 @@
    ships a new token, so the new worker installs, precaches the new
    shell, and deletes every older cache on activate — updates apply
    cleanly and the old shell can never be served again. */
-var VERSION = "20261205-polish";
+var VERSION = "20261201-batch22";
 var CACHE_NAME = "dispatch-mvp-" + VERSION;
 var SHELL = [
   "./",
   "index.html",
-  "styles.css?v=20261205-polish",
-  "app.js?v=20261205-polish",
-  "seed.js?v=20261205-polish",
+  "styles.css?v=20261201-batch22",
+  "app.js?v=20261201-batch22",
+  "seed.js?v=20261201-batch22",
+  "vendor/jsQR.js?v=20261201-batch22",
   "manifest.webmanifest",
   "icons/icon-192.png",
   "icons/icon-512.png",
