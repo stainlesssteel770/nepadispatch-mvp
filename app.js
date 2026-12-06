@@ -532,6 +532,7 @@ function migrateState(state) {
     if (c.mapsLink && !isSafeMapsLink(c.mapsLink)) { c.mapsLink = ""; changed = true; }
     if (c.vehicleColor === undefined) { c.vehicleColor = ""; changed = true; }
     if (c.plate === undefined) { c.plate = ""; changed = true; }
+    if (!Array.isArray(c.lentPending)) { c.lentPending = []; changed = true; }
   });
   Store.state = prev || state;
   (state.loans || []).forEach(function (l) {
@@ -732,7 +733,7 @@ var Store = {
       notes: data.notes || "", coordinates: data.coordinates || "", mapsLink: data.mapsLink || "",
       urgent: !!data.urgent, notify: data.notify !== false,
       createdAt: nowISO(), closedAt: null, outcome: null,
-      responders: [], backupNeeded: false, equipmentOut: [], idemKey: idemKey || null, events: []
+      responders: [], backupNeeded: false, equipmentOut: [], lentPending: [], idemKey: idemKey || null, events: []
     };
     this.ev(call, call.status === "draft" ? "Saved as a draft" : "Call put out" + (call.urgent ? " as urgent" : (call.notify ? "" : " without an alert")));
     this.state.calls.unshift(call);
@@ -932,6 +933,10 @@ var Store = {
     // was needed so reopenCall can restore it — closing itself still
     // clears the flag and the alerts (D2, pass 5).
     c.backupWasNeeded = c.backupNeeded; c.backupNeeded = false;
+    // Lent items (2026-12-05) were picked for this call but never
+    // loaned, so closing just drops the list — the items stay in
+    // stock. Reopening does not bring the list back.
+    c.lentPending = [];
     // Closing clears the call's alerts: its backup alert AND its
     // new-call notification — the banner must never keep surfacing a
     // call that is already closed (D2, pass 5).
@@ -1037,6 +1042,33 @@ var Store = {
     this.log(it.name + " returned by " + this.me().name); this.save();
     return { ok: true };
   },
+  // Lent agreement (owner ask 2026-12-05): a loan item picked in the
+  // equipment picker waits on the call (lentPending) until its loan
+  // is created from the Lent agreement form on the call sheet. The
+  // item itself stays in stock while it waits.
+  lendPending: function (callId, itemId) {
+    var c = this.call(callId); if (!c) return { ok: false, error: "Call not found." };
+    if (c.status !== "open") return { ok: false, error: "Lent items can only be added to an open call." };
+    var it = this.item(itemId); if (!it) return { ok: false, error: "Item not found." };
+    if (!Array.isArray(c.lentPending)) c.lentPending = [];
+    if (c.lentPending.indexOf(it.id) !== -1) return { ok: false, error: equipLabel(it) + " is already waiting to be lent on this call — finish its Lent agreement instead." };
+    if (it.kind !== "loan-only") return { ok: false, error: equipLabel(it) + " is call equipment — use Add to put it on this call." };
+    if (it.status !== "in-stock") return { ok: false, error: equipLabel(it) + (it.status === "out-on-loan" ? " is out on loan." : " is not in stock.") };
+    c.lentPending.push(it.id);
+    this.ev(c, equipLabel(it) + " picked to lend to the caller");
+    this.log(equipLabel(it) + " picked to lend on " + c.incident + " by " + this.me().name); this.save();
+    return { ok: true, item: it };
+  },
+  removeLentPending: function (callId, itemId) {
+    var c = this.call(callId); if (!c) return { ok: false, error: "Call not found." };
+    var i = (c.lentPending || []).indexOf(itemId);
+    if (i === -1) return { ok: false, error: "That item is not waiting to be lent on this call." };
+    var it = this.item(itemId);
+    c.lentPending.splice(i, 1);
+    this.ev(c, (it ? equipLabel(it) : "A loan item") + " taken off the lent list");
+    this.log((it ? equipLabel(it) : "A loan item") + " taken off the lent list on " + c.incident + " by " + this.me().name); this.save();
+    return { ok: true, item: it };
+  },
   createLoan: function (itemId, callId, borrower, loanAgreed, collateralCollected, collateralNote, dueDate) {
     var it = this.item(itemId); var c = this.call(callId);
     if (!it || !c) return { ok: false, error: "Item or call not found." };
@@ -1052,6 +1084,9 @@ var Store = {
     var loan = { id: uid("l"), itemId: it.id, callId: c.id, borrower: borrower.trim(), loanAgreed: true, status: "out", createdAt: nowISO(),
       collateralCollected: !!collateralCollected, collateralNote: note, dueDate: due, returnedAt: null };
     this.state.loans.unshift(loan);
+    // A loan made from the call's Lent agreement clears the item's
+    // pending entry (2026-12-05) — it is lent now, not waiting.
+    if (Array.isArray(c.lentPending)) { var pi = c.lentPending.indexOf(it.id); if (pi !== -1) c.lentPending.splice(pi, 1); }
     this.ev(c, equipLabel(it) + " loaned to " + borrower.trim() + (collateralCollected ? " (collateral collected" + (note ? ": " + note : "") + ")" : " (no collateral)") + (due ? ", due back " + fmtDay(due) : ""));
     this.log("Loan of " + it.name + " to " + borrower.trim() + " created on " + c.incident); this.save();
     return { ok: true, loan: loan };
@@ -1959,13 +1994,20 @@ function newCallSummary(data) {
 /* ----- add-member picker (dispatcher/coordinator assigns a member) ----- */
 // Equipment label: "EQ-102 · Jump starter pack".
 function equipLabel(it) { return it ? (it.tag ? it.tag + " · " : "") + it.name : ""; }
-// Why an item can't go on a call right now (null when it can).
+// Why an item can't go on a call as call equipment right now (null
+// when it can). A loan item in stock is "blocked" here only for the
+// Add path — the picker offers it a Lend button instead.
 function equipBlocked(it) {
-  if (it.kind === "loan-only") return "Loan item — use Lend to the caller on a call.";
   if (it.status === "out-on-call") { var oc = it.callId ? Store.call(it.callId) : null; return "Already out on " + (oc ? oc.incident : "a call") + "."; }
   if (it.status === "out-on-loan") return "Out on loan.";
   if (it.status !== "in-stock") return "Not in stock.";
+  if (it.kind === "loan-only") return "Loan item — use Lend to the caller on a call.";
   return null;
+}
+// Does an item match every word typed (number, in any form, or name)?
+function equipHit(e, words) {
+  var t = ((e.tag || "") + " " + normCode(e.tag) + " " + e.name).toLowerCase();
+  return words.every(function (w) { return t.indexOf(w) !== -1; });
 }
 // Equipment picker (2026-11-29): replaces the call sheet's body (one
 // dialog at a time). Type or scan an item number to put that exact
@@ -1979,7 +2021,8 @@ function equipPickerHTML(c) {
   h += '<form id="equip-code-form" data-call="' + c.id + '" novalidate>' +
     '<label for="eq-code">Item number or name</label>' +
     '<div class="eq-code-row"><input type="text" id="eq-code" name="code" placeholder="e.g. EQ-102 or jump" autocomplete="off" autocapitalize="characters" enterkeyhint="go" value="' + esc(App.equipQuery || "") + '">' +
-    '<button class="btn" type="submit">Add</button></div>' +
+    '<button class="btn" type="submit" name="via" value="add">Add</button>' +
+    '<button class="btn secondary" type="submit" name="via" value="lend">Lend</button></div>' +
     '<div id="dlg-error" class="dlg-error" role="alert" hidden></div></form>';
   if (canScan) {
     h += '<button type="button" class="btn secondary btn-block" data-action="equip-scan" data-id="' + c.id + '">' + ICONS.scan + "<span>Scan QR code</span></button>" +
@@ -1993,37 +2036,51 @@ function equipPickerHTML(c) {
 function equipResultsHTML(c) {
   var q = (App.equipQuery || "").trim().toLowerCase();
   var words = q ? q.split(/\s+/) : [];
-  var hit = function (e) { var t = ((e.tag || "") + " " + normCode(e.tag) + " " + e.name).toLowerCase(); return words.every(function (w) { return t.indexOf(w) !== -1; }); };
+  var hit = function (e) { return equipHit(e, words); };
   var all = Store.state.equipment.slice().sort(function (a, b) { return String(a.tag).localeCompare(String(b.tag), undefined, { numeric: true }); });
-  var ready = all.filter(function (e) { return !equipBlocked(e) && hit(e); });
+  // What the picker can do with an item right now: "add" (call
+  // equipment in stock), "lend" (a loan item in stock — it waits on
+  // the call as a lent item), or nothing (it is out somewhere).
+  var act = function (e) { return e.status !== "in-stock" ? null : (e.kind === "loan-only" ? "lend" : "add"); };
+  var ready = all.filter(function (e) { return act(e) && hit(e); });
   var h = '<h3 class="eq-h">' + (q ? (ready.length ? ready.length + " in stock match" : "Nothing in stock matches") : "In stock") + "</h3>";
   h += ready.slice(0, EQUIP_PICKER_MAX).map(function (e) {
-    return '<div class="eq-row"><span class="eq-tag">' + esc(e.tag || "") + '</span><span class="eq-name">' + esc(e.name) + "</span>" +
-      '<button class="btn small" data-action="checkout" data-item="' + e.id + '" data-id="' + c.id + '" aria-label="Add ' + esc(equipLabel(e)) + ' to this call">Add</button></div>';
+    return '<div class="eq-row"><span class="eq-tag">' + esc(e.tag || "") + '</span><span class="eq-name">' + esc(e.name) + (act(e) === "lend" ? '<span class="muted">Loan item</span>' : "") + "</span>" +
+      (act(e) === "lend"
+        ? '<button class="btn small" data-action="equip-lend" data-item="' + e.id + '" data-id="' + c.id + '" aria-label="Lend ' + esc(equipLabel(e)) + ' to the caller on this call">Lend</button>'
+        : '<button class="btn small" data-action="checkout" data-item="' + e.id + '" data-id="' + c.id + '" aria-label="Add ' + esc(equipLabel(e)) + ' to this call">Add</button>') + "</div>";
   }).join("");
   if (ready.length > EQUIP_PICKER_MAX) h += '<p class="muted">Showing ' + EQUIP_PICKER_MAX + " of " + ready.length + ". Type more of the name or number to narrow it.</p>";
   if (q) {
-    var busy = all.filter(function (e) { return equipBlocked(e) && hit(e); }).slice(0, 4);
+    var busy = all.filter(function (e) { return !act(e) && hit(e); }).slice(0, 4);
     if (busy.length) h += '<h3 class="eq-h">Not available</h3>' + busy.map(function (e) {
       return '<div class="eq-row eq-busy"><span class="eq-tag">' + esc(e.tag || "") + '</span><span class="eq-name">' + esc(e.name) + '<span class="muted">' + esc(equipBlocked(e)) + "</span></span></div>";
     }).join("");
   }
   return h;
 }
-// Typed or scanned code: an exact item number puts that item on the
-// call; otherwise one search match is enough; otherwise say why not.
-function addEquipByCode(callId, code) {
+// Typed or scanned code: an exact item number finds that item,
+// otherwise one search match is enough; otherwise say why not. Add
+// puts call equipment on the call; Lend parks a loan item on the
+// call as a lent item (its Lent agreement finishes the loan). With
+// no via (a QR scan) the item's own kind decides.
+function addEquipByCode(callId, code, via) {
   var c = Store.call(callId); if (!c) return;
   var it = Store.itemByCode(code);
   if (!it) {
     App.equipQuery = String(code || "");
     var res = $("#eq-results"); if (res) res.innerHTML = equipResultsHTML(c);
-    var only = Store.state.equipment.filter(function (e) { return !equipBlocked(e); }).filter(function (e) {
-      var t = ((e.tag || "") + " " + e.name).toLowerCase();
-      return App.equipQuery.trim().toLowerCase().split(/\s+/).every(function (w) { return w && t.indexOf(w) !== -1; });
-    });
+    var words = App.equipQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    var only = Store.state.equipment.filter(function (e) { return e.status === "in-stock" && equipHit(e, words); });
     if (only.length === 1) it = only[0];
     else { dlgError(App.equipQuery.trim() ? "No item number " + App.equipQuery.trim() + ". Pick one from the list, or check the label." : "Type an item number or a name first."); return; }
+  }
+  if (via === "lend" || (!via && it.kind === "loan-only")) { lendEquipItem(c, it); return; }
+  if (it.kind === "loan-only") {
+    dlgError(it.status === "in-stock"
+      ? equipLabel(it) + " is a loan item — use Lend to put it on this call as a lent item."
+      : equipLabel(it) + ": " + equipBlocked(it));
+    return;
   }
   var why = equipBlocked(it);
   if (why) { dlgError(equipLabel(it) + ": " + why); return; }
@@ -2033,6 +2090,18 @@ function addEquipByCode(callId, code) {
   toast(equipLabel(it) + " is now on this call.");
   render(); openDialog(callDetailHTML(Store.call(c.id)));
 }
+// Lend success looks like Add success: a toast, then back to the
+// call sheet, where the item's Lent agreement button is waiting.
+function lendEquipItem(c, it) {
+  var r = Store.lendPending(c.id, it.id);
+  if (!r.ok) { dlgError(r.error); return; }
+  stopEquipScan();
+  toast(equipLabel(it) + " is on this call as a lent item — tap its Lent agreement button to finish the loan.");
+  render(); openDialog(callDetailHTML(Store.call(c.id)));
+}
+// Exposed so the smoke tests can drive the exact code path a QR
+// scan lands on (no camera in a headless browser).
+App.addEquipByCode = addEquipByCode;
 // QR scanning uses the browser's own BarcodeDetector where it has one
 // (Chrome on Android). Elsewhere (iPhone Safari) it loads jsQR, a small
 // reader bundled in vendor/ (UX review W12, 2026-11-30): same site, no
@@ -2114,6 +2183,46 @@ function assignPickerHTML(c) {
     h += '<button class="btn" data-action="assign-member" data-id="' + c.id + '" data-user="' + u.id + '">' + esc(u.name) + " — " + roleLabel(u.role) + "</button>";
   });
   h += '<div><button class="btn secondary" data-action="close-dialog">Done</button></div>';
+  return h;
+}
+
+/* ----- lent agreement (2026-12-05) -----
+   A loan item picked in the equipment picker waits on the call;
+   its Lent agreement button swaps the dialog to this form (the one
+   dialog, like the picker). The item is fixed — no item picker —
+   and the fields are the loan form's own, so a loan is made exactly
+   as before, just from here instead of an inline form. */
+function lentAgreementHTML(c, it) {
+  var h = '<p class="detail-kicker">' + esc(c.incident) + " · " + esc(c.nature) + "</p><h2>Lent agreement</h2>";
+  h += "<p><strong>" + esc(equipLabel(it)) + "</strong></p>";
+  h += '<form id="loan-form" class="subform" data-call="' + c.id + '">' +
+    '<input type="hidden" name="itemId" value="' + it.id + '">' +
+    '<label for="loan-borrower">Borrower name</label><input type="text" id="loan-borrower" name="borrower">' +
+    '<label class="check"><input type="checkbox" name="collateral" id="loan-collateral"> Collateral collected</label>' +
+    '<label for="loan-collateral-note">Collateral notes <span class="req-hint">(optional)</span></label><textarea id="loan-collateral-note" name="collateralNote" rows="3" placeholder="What was taken and how, e.g. $40 cash, collected by the responder at the scene"></textarea>' +
+    '<label for="loan-due">Due back <span class="req-hint">(optional)</span></label><input type="date" id="loan-due" name="dueDate" min="' + todayStr() + '">' +
+    '<label class="check"><input type="checkbox" name="loanAgreed"> The borrower agreed to the loan</label>' +
+    '<div id="dlg-error" class="dlg-error" role="alert" hidden></div>' +
+    '<div><button class="btn" type="submit">Create loan</button></div></form>';
+  h += '<div class="btn-row dlg-foot"><button class="btn secondary" data-action="lent-remove" data-item="' + it.id + '" data-id="' + c.id + '">Remove from call</button>' +
+    '<button class="btn secondary" data-action="open-call" data-id="' + c.id + '">Back to the call</button></div>';
+  return h;
+}
+// The agreed button opens the loan as made — read-only. The borrower
+// follows the caller rule, like the "On loan" row on the call sheet.
+function lentAgreementViewHTML(c, loan) {
+  var it = Store.item(loan.itemId);
+  var canSee = Store.canSeeCaller(c, Store.me().id);
+  var h = '<p class="detail-kicker">' + esc(c.incident) + " · " + esc(c.nature) + "</p><h2>Lent agreement</h2>";
+  h += '<dl class="kv">' +
+    "<dt>Item</dt><dd>" + esc(it ? equipLabel(it) : "Loan item") + "</dd>" +
+    "<dt>Borrower</dt><dd>" + (canSee && loan.borrower ? esc(loan.borrower) : "The caller") + "</dd>" +
+    "<dt>Agreed</dt><dd>" + (loan.loanAgreed ? "Yes — the borrower agreed to the loan" : "No") + "</dd>" +
+    "<dt>Collateral</dt><dd>" + (loan.collateralCollected ? "Collected" + (loan.collateralNote ? " — " + esc(loan.collateralNote) : "") : "None collected") + "</dd>" +
+    (loan.dueDate ? "<dt>Due back</dt><dd>" + esc(fmtDay(loan.dueDate)) + (loanOverdue(loan) ? ' <span class="badge eq-late">Overdue</span>' : "") + "</dd>" : "") +
+    "<dt>Status</dt><dd>" + (loan.status === "out" ? "Out on loan" : "Returned") + "</dd>" +
+    "<dt>Made</dt><dd>" + esc(whenText(loan.createdAt)) + "</dd></dl>";
+  h += '<div class="dlg-foot"><button class="btn secondary btn-block" data-action="open-call" data-id="' + c.id + '">Back to the call</button></div>';
   return h;
 }
 
@@ -2349,8 +2458,10 @@ function callDetailHTML(c) {
     if (responding || Store.can("create-call")) {
       // Equipment comes from the garage by item number (2026-11-29):
       // one button opens the picker (search, type a number, or scan
-      // its QR code) instead of a button per item.
-      var inStock = Store.state.equipment.filter(function (e) { return e.kind === "call-only" && e.status === "in-stock"; }).length;
+      // its QR code) instead of a button per item. The button is
+      // always here — the picker lends loan items too (2026-12-05),
+      // so it is not gated on call equipment being in stock.
+      var inStock = Store.state.equipment.filter(function (e) { return e.status === "in-stock"; }).length;
       // Items out on this call, each with its own Mark returned (UX
       // review W3, 2026-11-30: return lives with the equipment).
       var outRows = c.equipmentOut.map(function (id) {
@@ -2358,22 +2469,22 @@ function callDetailHTML(c) {
         return '<div class="equip-out-row eq-out-line"><span>' + (it ? esc(equipLabel(it)) : esc(id)) + "</span>" +
           (Store.can("close") ? '<button class="btn small equip-return" data-action="return-equipment" data-item="' + id + '" data-id="' + c.id + '">Mark returned</button>' : "") + "</div>";
       }).join("");
-      h += '<section class="detail-sec"><h3>Equipment on this call</h3>' + outRows + (inStock
-        ? '<button class="btn secondary btn-block" data-action="equip-picker" data-id="' + c.id + '">' + ICONS.wrench + "<span>Add equipment</span></button>" +
-          '<p class="muted">' + inStock + (inStock === 1 ? " item" : " items") + " in stock. Search, type an item number, or scan its QR code.</p>"
-        : '<p class="muted">No call equipment in stock right now.</p>');
-      var loanable = Store.state.equipment.filter(function (e) { return e.kind === "loan-only" && e.status === "in-stock"; });
-      if (loanable.length) {
-        h += '<form id="loan-form" class="subform" data-call="' + c.id + '"><label for="loan-item">Lend to the caller</label><select id="loan-item" name="itemId">' +
-          loanable.map(function (e) { return '<option value="' + e.id + '">' + esc(e.name) + "</option>"; }).join("") + "</select>" +
-          '<label for="loan-borrower">Borrower name</label><input type="text" id="loan-borrower" name="borrower">' +
-          '<label class="check"><input type="checkbox" name="collateral" id="loan-collateral"> Collateral collected</label>' +
-          '<label for="loan-collateral-note">Collateral notes <span class="req-hint">(optional)</span></label><textarea id="loan-collateral-note" name="collateralNote" rows="3" placeholder="What was taken and how, e.g. $40 cash, collected by the responder at the scene"></textarea>' +
-          '<label for="loan-due">Due back <span class="req-hint">(optional)</span></label><input type="date" id="loan-due" name="dueDate" min="' + todayStr() + '">' +
-          '<label class="check"><input type="checkbox" name="loanAgreed"> The borrower agreed to the loan</label>' +
-          '<div id="dlg-error" class="dlg-error" role="alert" hidden></div>' +
-          '<div><button class="btn secondary" type="submit">Create loan</button></div></form>';
-      }
+      h += '<section class="detail-sec"><h3>Equipment on this call</h3>' + outRows +
+        '<button class="btn secondary btn-block" data-action="equip-picker" data-id="' + c.id + '">' + ICONS.wrench + "<span>Add equipment</span></button>" +
+        '<p class="muted">' + (inStock
+          ? inStock + (inStock === 1 ? " item" : " items") + " in stock. Search, type an item number, or scan its QR code."
+          : "Nothing in stock right now. Search, type an item number, or scan its QR code.") + "</p>";
+      // Lent agreement (2026-12-05): one button per loan item
+      // waiting on this call, and one per loan already made from it.
+      var lentBtns = (c.lentPending || []).map(function (pid) {
+        var pit = Store.item(pid); if (!pit) return "";
+        return '<button class="btn secondary btn-block" data-action="lent-agree" data-item="' + pit.id + '" data-id="' + c.id + '">Lent agreement — ' + esc(pit.name) + "</button>";
+      }).join("");
+      lentBtns += callLoans.map(function (l) {
+        var lit = Store.item(l.itemId);
+        return '<button class="btn secondary btn-block" data-action="lent-view" data-loan="' + l.id + '" data-id="' + c.id + '">Lent agreement — ' + esc(lit ? lit.name : "Loan item") + " (agreed)</button>";
+      }).join("");
+      if (lentBtns) h += '<div class="btn-stack">' + lentBtns + "</div>";
       h += "</section>";
     }
     if (Store.can("close")) {
@@ -2898,6 +3009,12 @@ document.addEventListener("click", function (e) {
     }
     case "deny-request": r = Store.denyHidden(id); if (r.ok) toast("Request denied."); else toastErr(r.error); render(); break;
     case "checkout": stopEquipScan(); r = Store.checkoutEquipment(el.dataset.item, id); if (r.ok) toast(equipLabel(r.item) + " is now on this call."); else showError(r.error); render(); c = Store.call(id); if (c && r.ok && $("#dlg").open) openDialog(callDetailHTML(c)); break;
+    // Lend from the picker (2026-12-05): parks the loan item on the
+    // call as a lent item; its Lent agreement button finishes the loan.
+    case "equip-lend": stopEquipScan(); r = Store.lendPending(id, el.dataset.item); if (r.ok) { toast(equipLabel(r.item) + " is on this call as a lent item — tap its Lent agreement button to finish the loan."); render(); c = Store.call(id); if (c && $("#dlg").open) openDialog(callDetailHTML(c)); } else showError(r.error); break;
+    case "lent-agree": c = Store.call(id); { var lit = Store.item(el.dataset.item); if (c && lit) openDialog(lentAgreementHTML(c, lit)); } break;
+    case "lent-remove": r = Store.removeLentPending(id, el.dataset.item); if (r.ok) { toast("Taken off this call — no loan was made."); render(); c = Store.call(id); if (c && $("#dlg").open) openDialog(callDetailHTML(c)); } else showError(r.error); break;
+    case "lent-view": c = Store.call(id); { var lvw = Store.state.loans.find(function (l) { return l.id === el.dataset.loan; }); if (c && lvw) openDialog(lentAgreementViewHTML(c, lvw)); } break;
     case "equip-picker": c = Store.call(id); if (c) { App.equipQuery = ""; openDialog(equipPickerHTML(c)); var q0 = $("#eq-code"); if (q0) q0.focus(); } break;
     case "equip-scan": startEquipScan(); break;
     case "equip-scan-stop": stopEquipScan(); break;
@@ -3131,7 +3248,9 @@ document.addEventListener("submit", function (e) {
   if (f.id === "loan-form") {
     r = Store.createLoan(fd.get("itemId"), f.dataset.call, fd.get("borrower"), !!f.querySelector('[name="loanAgreed"]').checked,
       !!f.querySelector('[name="collateral"]').checked, fd.get("collateralNote"), fd.get("dueDate") || "");
-    if (r.ok) { toast(r.loan.collateralCollected ? "Loan created." : "Loan created. No collateral collected yet."); closeDialog(); render(); }
+    // Success goes back to the call sheet (2026-12-05): the item's
+    // button there now reads "Lent agreement — … (agreed)".
+    if (r.ok) { toast(r.loan.collateralCollected ? "Loan created." : "Loan created. No collateral collected yet."); render(); var lc = Store.call(f.dataset.call); if (lc && $("#dlg").open) openDialog(callDetailHTML(lc)); }
     else dlgError(r.error, f);
     return;
   }
@@ -3143,7 +3262,9 @@ document.addEventListener("submit", function (e) {
     else dlgError(r.error, f);
     return;
   }
-  if (f.id === "equip-code-form") { addEquipByCode(f.dataset.call, fd.get("code")); return; }
+  // Add and Lend are both submit buttons; the one tapped is the
+  // submitter (FormData built from the form alone would not say).
+  if (f.id === "equip-code-form") { addEquipByCode(f.dataset.call, fd.get("code"), (e.submitter && e.submitter.value) || "add"); return; }
   if (f.id === "equip-form") {
     var eid = f.dataset.id;
     r = eid ? Store.editEquipment(eid, fd.get("name"), fd.get("kind"), fd.get("tag")) : Store.addEquipment(fd.get("name"), fd.get("kind"));

@@ -59,6 +59,8 @@ Polish pass 2 (review + redesign, 2026-11-25): full review, broken/rough flows f
 
 New look + Railway ideas (2026-11-29): every screen re-skinned in the calmer look the owner approved from the preview (warm off-white page, white surfaces, soft shadows, one calm blue, light and dark mode), plus four ideas borrowed from the Railway reference app: a big Navigate button on the call sheet, optional cross streets on a call, Open / Covered / Closed counts on Calls, and an Appearance setting (Auto / Light / Dark). Card colour meanings and every settled owner decision unchanged. ON BRANCH `redesign/new-look`, NOT merged (merging changes the live Pages site); `?v=20261201-batch22`, 392/392 smoke checks. See "New look — 2026-11-29", "Equipment picker + staff Home — 2026-11-29", "Review batch — 2026-11-29", "No new-call banner — 2026-11-29" "UX review security fixes — 2026-11-30" "Five UX review fixes — 2026-11-30", "Four ideas — 2026-11-30", "Owner's per-item batch — 2026-11-30" and "Empty screens and a safer close — 2026-12-01" below.
 
+Lent agreement flow (2026-12-05, owner ask): loan items now lend from the equipment picker itself — a loan item in stock gets a Lend button (and the code box a Lend button beside Add), which parks the item on the call as a lent item; the call sheet's "Lent agreement — <item>" button then opens the loan form for that item alone, and a made loan's button reads "(agreed)" and opens the agreement read-only. The inline loan form on the call sheet is gone. Built on top of the restored redesign tree; PUSHED 2026-12-05 and live-verified (remote tree diffed against local before the push — only the 7 intended files changed). `?v=20261205-lentagree`, 401/401 smoke checks. See "Lent agreement flow — 2026-12-05" below.
+
 ## Architecture
 
 Plain HTML/CSS/JS, no build step, no framework, no network calls.
@@ -234,6 +236,8 @@ localStorage, with “Reset to fake seed data”, “Clear all my data”
 **Added 2026-11-29, review batch (owner's yes to each item):** dispatchers can edit a call, open or closed (making an open call urgent alerts everyone again); every call has a timeline; repeat callers show their earlier calls; flagged callers show a warning (only to people who can see the caller); calls take car colour and plate; addresses can carry a note; equipment QR labels print from the Equipment page; loans are just Out or Returned, with a Collateral collected check and a Collateral notes box (how and what was collected); My stats, Reports and My history are one Activity page; the test-data warning shows in the header tag, on New call and on My data (banner and footer removed); page intros are shorter. See "Review batch — 2026-11-29".
 
 **Added 2026-11-29 (owner asks):** Equipment goes on a call by its own item number: the call sheet opens a picker to type the number, search, or scan the item's QR code (where the phone's browser supports it), instead of a button per item; each item has a unique number shown on the Equipment page. Dispatcher / coordinator / super-admin Home is a short summary of rows like the member Home; full cards stay on Calls. See "Equipment picker + staff Home — 2026-11-29".
+
+**Added 2026-12-05 (owner ask, confirmed "add on top" of the restored redesign):** the lend flow moves into the equipment picker. A loan item is lent from the picker (its row's Lend button, the code box's Lend button, or a QR scan, which routes by the item's kind) and waits on the call as a lent item (`lentPending`); the call sheet shows a "Lent agreement — <item>" button per waiting item, opening the loan form for that item alone (same fields as the old inline form), and "Lent agreement — <item> (agreed)" per loan made from the call, opening the agreement read-only. The inline loan form on the call sheet is removed. Closing a call drops waiting items (no loan was made); reopening does not restore them. See "Lent agreement flow — 2026-12-05".
 
 ## What was built
 
@@ -2679,3 +2683,69 @@ the sheet, the 20 s Undo and that the sheet ignores outside taps.
 
 ### Asset version
 `20261201-batch22`.
+
+## Lent agreement flow — 2026-12-05
+
+Owner's ask (2026-12-05): the lend tool screen should come up from
+adding equipment on a call — "Don't list in stock items, only have
+the box to type the code or the QR code scanner. And have the
+buttons there add or lend" — and a "lent agreement" button under
+the add equipment button opening the lend-out form. Confirmed
+2026-12-05 as an addition on top of the restored redesign tree
+(the Dec 1 state), not the older build the ask was first made
+against.
+
+### Decided
+- The picker lends: a loan-only item in stock shows in the main
+  results with a **Lend** button (call equipment keeps **Add**);
+  only items that are out appear under "Not available". The code
+  box has **Add** and **Lend** buttons; each resolves the typed
+  text the same way (exact item number, else the single search
+  match, else the usual inline error). Add on a loan item refuses
+  and points at Lend; Lend on a call item refuses and points at
+  Add. A QR scan has no Add/Lend choice, so the scanned item's
+  kind routes it: call equipment is checked out, a loan item is
+  parked. `Store.checkoutEquipment` still refuses loan items, as
+  the backstop behind the Add path.
+- Lending parks the item: `Store.lendPending(callId, itemId)` adds
+  it to the call's `lentPending` list (validated: open call, loan
+  item, in stock, not already waiting). The item stays in stock
+  until the loan is made. `Store.createLoan` clears the pending
+  entry on success; `Store.removeLentPending` takes it off with no
+  loan; closing a call drops the list, and reopening does not
+  restore it. Seed calls carry `lentPending: []`; load/import
+  backfill it in `migrateState`, like the other call fields.
+- The call sheet's inline loan form is gone. Under the Add
+  equipment button (which now shows even when no call equipment is
+  in stock, since the picker lends too) there is one button per
+  waiting item, "Lent agreement — <item>", and one per loan made
+  from this call and still out, "Lent agreement — <item>
+  (agreed)". The first swaps the dialog to the lend-out form for
+  that item alone — the same form (id `loan-form`, same field ids
+  and names, the item fixed in a hidden field), plus Remove from
+  call and Back to the call; success returns to the call sheet.
+  The second opens the agreement read-only (item, borrower under
+  the usual caller rule, agreed, collateral, due date, status,
+  date made). Loan steps after creation (return, collateral, due
+  date) stay on the Equipment page, unchanged.
+
+### Tests — 401/401
+- Retargeted, not weakened: the section 15 loan flow and 36w now
+  reach `#loan-form` through picker-Lend → Lent agreement button →
+  pop-up form; the same validations are exercised (borrower typed,
+  "loan agreed" required inline, collateral notes box present).
+  Section 15 closes the dialog before going to the Equipment page,
+  since success now returns to the call sheet instead of closing.
+- New section 42 (9 checks): picker rows offer Add vs Lend; a
+  typed number + Lend parks the item (button appears, item still
+  in stock, toast explains); Add on a loan number points at Lend;
+  Lend on a call number points at Add; the agreement form creates
+  the loan, clears pending and flips the button to "(agreed)"; the
+  agreed view is read-only; Remove from call makes no loan;
+  closing a call drops a waiting item; the scan code path
+  (`App.addEquipByCode` with no Add/Lend choice, exposed for the
+  tests) routes a loan number to parked and a call number to
+  checked out.
+
+### Asset version
+`20261205-lentagree`.

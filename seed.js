@@ -59,7 +59,7 @@ window.DISPATCH_SEED = {
       coordinates: "", mapsLink: "", urgent: false, notify: true,
       createdAt: "2026-11-17T14:20:00", closedAt: null, outcome: null,
       responders: [{ userId: "u-m1", eta: "15 min", at: "2026-11-17T14:25:00" }],
-      backupNeeded: false, equipmentOut: ["e2"]
+      backupNeeded: false, equipmentOut: ["e2"], lentPending: []
     },
     {
       id: "c2", incident: "INC-1043", nature: "Dead Battery / Jump Start", status: "open",
@@ -69,7 +69,7 @@ window.DISPATCH_SEED = {
       notes: "Car will not start, lights dim.",
       coordinates: "", mapsLink: "", urgent: true, notify: true,
       createdAt: "2026-11-17T15:05:00", closedAt: null, outcome: null,
-      responders: [], backupNeeded: false, equipmentOut: []
+      responders: [], backupNeeded: false, equipmentOut: [], lentPending: []
     },
     {
       id: "c3", incident: "INC-1044", nature: "Lockout", status: "draft",
@@ -78,7 +78,7 @@ window.DISPATCH_SEED = {
       notes: "Keys locked in truck.",
       coordinates: "", mapsLink: "", urgent: false, notify: false,
       createdAt: "2026-11-17T15:30:00", closedAt: null, outcome: null,
-      responders: [], backupNeeded: false, equipmentOut: []
+      responders: [], backupNeeded: false, equipmentOut: [], lentPending: []
     },
     {
       id: "c4", incident: "INC-1039", nature: "Out of Fuel", status: "closed",
@@ -88,7 +88,7 @@ window.DISPATCH_SEED = {
       coordinates: "", mapsLink: "", urgent: false, notify: true,
       createdAt: "2026-11-10T09:00:00", closedAt: "2026-11-10T09:50:00", outcome: "Corrected",
       responders: [{ userId: "u-m2", eta: "20 min", at: "2026-11-10T09:10:00" }],
-      backupNeeded: false, equipmentOut: []
+      backupNeeded: false, equipmentOut: [], lentPending: []
     },
     {
       id: "c5", incident: "INC-1038", nature: "Flat Tire", status: "closed",
@@ -97,7 +97,7 @@ window.DISPATCH_SEED = {
       notes: "Caller cancelled before anyone arrived.",
       coordinates: "", mapsLink: "", urgent: false, notify: true,
       createdAt: "2026-11-09T18:00:00", closedAt: "2026-11-09T18:20:00", outcome: "Cancelled",
-      responders: [], backupNeeded: false, equipmentOut: []
+      responders: [], backupNeeded: false, equipmentOut: [], lentPending: []
     }
   ],
   // Flagged callers (phone digits) and notes saved with an address.

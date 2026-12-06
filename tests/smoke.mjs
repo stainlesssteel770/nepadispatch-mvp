@@ -473,10 +473,18 @@ check("12: non-responder still cannot see caller on closed call without a grant"
 await closeDlg();
 
 // (1b/15) Loan without the checkbox -> inline error; then create; next-action only
+// Lent agreement flow (2026-12-05): the loan starts in the equipment
+// picker — Lend parks the item on the call, then its Lent agreement
+// button on the call sheet opens the loan form for that item.
 await setRole("u-disp");
 await page.evaluate(() => { DispatchStore.addEquipment("Test Loan Item", "loan-only"); });
 await openCard("INC-1043");
-await page.evaluate(() => { const sel = document.querySelector("#loan-item"); sel.value = [...sel.options].find((o) => o.text.includes("Test Loan Item")).value; });
+await page.click('#dlg [data-action="equip-picker"]'); await sleep(250);
+await page.type("#eq-code", "Test Loan Item"); await sleep(200);
+await page.evaluate(() => { [...document.querySelectorAll("#eq-results .eq-row")].find((r) => r.innerText.includes("Test Loan Item")).querySelector('[data-action="equip-lend"]').click(); });
+await sleep(300);
+await page.evaluate(() => { [...document.querySelectorAll('#dlg [data-action="lent-agree"]')].find((b) => b.innerText.includes("Test Loan Item")).click(); });
+await sleep(250);
 await page.type("#loan-borrower", "Test Borrower");
 await page.click('#loan-form button[type="submit"]');
 await sleep(300);
@@ -487,6 +495,7 @@ await page.click('#loan-form button[type="submit"]');
 await sleep(400);
 const loanCreated = await page.evaluate(() => DispatchStore.state.loans.some((l) => l.borrower === "Test Borrower" && l.status === "out" && l.collateralCollected === false));
 check("loan created once checkbox ticked (Out, no collateral)", loanCreated);
+await closeDlg();
 await goTab("equipment");
 const loanCard = async () => await page.evaluate(() => {
   const cards = [...document.querySelectorAll(".card")];
@@ -1711,8 +1720,8 @@ const swOk = await page.evaluate(async () => {
   const keys = await cache.keys();
   return { supported: true, active: !!reg.active, caches: names, entries: keys.map((k) => { const u = new URL(k.url); return (u.pathname.split("/").pop() || "root") + u.search; }) };
 });
-check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261201-batch22"), JSON.stringify(swOk));
-check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261201-batch22", "app.js?v=20261201-batch22", "seed.js?v=20261201-batch22", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
+check("20b: service worker active with a versioned dispatch-mvp cache", swOk.supported && swOk.active && (swOk.caches || []).some((n) => n === "dispatch-mvp-20261205-lentagree"), JSON.stringify(swOk));
+check("20b: SW precache holds the app shell (index, css, js, seed, manifest, icons)", ["index.html", "styles.css?v=20261205-lentagree", "app.js?v=20261205-lentagree", "seed.js?v=20261205-lentagree", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].every((f) => (swOk.entries || []).includes(f)), JSON.stringify(swOk.entries));
 await page.setOfflineMode(true);
 await page.reload({ waitUntil: "domcontentloaded" });
 await sleep(600);
@@ -3179,8 +3188,15 @@ check("36v: a member's Activity has their own stats and calls, no report", p36v.
 await page.evaluate(() => { DispatchStore.resetToSeed(); });
 
 // Collateral notes box (2026-11-29, owner's ask): how the collateral was collected.
+// Since 2026-12-05 the loan form opens from the Lent agreement
+// button: lend the seed loan item onto the call from the picker first.
 await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
 await setRole("u-disp"); await goTab("calls"); await openCard("INC-1043");
+await page.click('#dlg [data-action="equip-picker"]'); await sleep(250);
+await page.type("#eq-code", "EQ-602"); await sleep(200);
+await page.click('#equip-code-form button[name="via"][value="lend"]'); await sleep(300);
+await page.evaluate(() => { [...document.querySelectorAll('#dlg [data-action="lent-agree"]')].find((b) => b.innerText.includes("Spare tire")).click(); });
+await sleep(250);
 check("36w: the loan form has a Collateral notes box", await page.evaluate(() => { const t = document.querySelector("#loan-form textarea#loan-collateral-note"); return !!t && /Collateral notes/.test(document.querySelector('label[for="loan-collateral-note"]').innerText); }));
 await closeDlg();
 await goTab("equipment");
@@ -3595,6 +3611,82 @@ const p41f = await page.evaluate(() => { const e = document.querySelector("main 
 check("41f: a member's empty Calls list mentions the alert and offers no New call", !!p41f && /alert when a call comes in/.test(p41f.text) && !p41f.newBtn, JSON.stringify(p41f));
 await page.evaluate(() => { DispatchStore.resetToSeed(); });
 await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+
+// 42. Lent agreement flow (2026-12-05, owner's ask): loan items lend
+// from the same equipment picker — Lend parks the item on the call,
+// and the Lent agreement button on the call sheet finishes the loan.
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+await setRole("u-disp"); await goTab("calls"); await openCard("INC-1043");
+await page.click('#dlg [data-action="equip-picker"]'); await sleep(250);
+await page.type("#eq-code", "jump"); await sleep(200);
+const p42a1 = await page.evaluate(() => { const r = [...document.querySelectorAll("#eq-results .eq-row")].find((x) => x.innerText.includes("Jump starter")); return r ? { add: !!r.querySelector('[data-action="checkout"]'), lend: !!r.querySelector('[data-action="equip-lend"]') } : null; });
+await page.evaluate(() => { document.querySelector("#eq-code").value = ""; });
+await page.type("#eq-code", "spare"); await sleep(200);
+const p42a2 = await page.evaluate(() => { const r = [...document.querySelectorAll("#eq-results .eq-row")].find((x) => x.innerText.includes("EQ-602")); return r ? { add: !!r.querySelector('[data-action="checkout"]'), lend: !!r.querySelector('[data-action="equip-lend"]'), label: (r.querySelector('[data-action="equip-lend"]') || {}).innerText } : null; });
+check("42a: the picker offers Add on a call-only row and Lend on a loan-only row", !!p42a1 && p42a1.add && !p42a1.lend && !!p42a2 && !p42a2.add && p42a2.lend && p42a2.label === "Lend", JSON.stringify({ p42a1, p42a2 }));
+await page.evaluate(() => { document.querySelector("#eq-code").value = ""; });
+await page.type("#eq-code", "EQ-602"); await sleep(200);
+await page.click('#equip-code-form button[name="via"][value="lend"]'); await sleep(300);
+const p42b = await page.evaluate(() => ({ pending: DispatchStore.call("c2").lentPending, btn: [...document.querySelectorAll('#dlg [data-action="lent-agree"]')].map((b) => b.innerText.trim()), status: DispatchStore.item("e14").status, toast: document.querySelector("#toast").innerText }));
+check("42b: a loan item's number + Lend parks it on the call — agreement button shows, item still in stock", p42b.pending.includes("e14") && p42b.btn.includes("Lent agreement — Spare tire (loan)") && p42b.status === "in-stock" && /lent item/.test(p42b.toast), JSON.stringify(p42b));
+await page.click('#dlg [data-action="equip-picker"]'); await sleep(250);
+await page.type("#eq-code", "EQ-602"); await sleep(200);
+await page.click('#equip-code-form button[name="via"][value="add"]'); await sleep(250);
+const p42c = await page.evaluate(() => ({ err: (document.querySelector("#equip-code-form .dlg-error") || {}).innerText || "", pending: DispatchStore.call("c2").lentPending.length, status: DispatchStore.item("e14").status }));
+check("42c: Add on a loan item's number refuses and points at Lend", /use Lend/.test(p42c.err) && p42c.pending === 1 && p42c.status === "in-stock", JSON.stringify(p42c));
+await page.evaluate(() => { document.querySelector("#eq-code").value = ""; });
+await page.type("#eq-code", "EQ-101"); await sleep(200);
+await page.click('#equip-code-form button[name="via"][value="lend"]'); await sleep(250);
+const p42d = await page.evaluate(() => ({ err: (document.querySelector("#equip-code-form .dlg-error") || {}).innerText || "", status: DispatchStore.item("e1").status, out: DispatchStore.call("c2").equipmentOut.includes("e1"), pending: DispatchStore.call("c2").lentPending.length }));
+check("42d: Lend on a call item's number refuses and points at Add", /use Add/.test(p42d.err) && p42d.status === "in-stock" && !p42d.out && p42d.pending === 1, JSON.stringify(p42d));
+await page.click('#dlg [data-action="open-call"]'); await sleep(250);
+await page.evaluate(() => { [...document.querySelectorAll('#dlg [data-action="lent-agree"]')].find((b) => b.innerText.includes("Spare tire")).click(); });
+await sleep(250);
+await page.type("#loan-borrower", "Lent Borrower");
+await page.evaluate(() => { document.querySelector('#loan-form [name="loanAgreed"]').checked = true; });
+await page.click('#loan-form button[type="submit"]'); await sleep(400);
+const p42e = await page.evaluate(() => { const l = DispatchStore.state.loans.find((x) => x.borrower === "Lent Borrower"); const c = DispatchStore.call("c2"); return { loan: !!l && l.status === "out" && l.itemId === "e14", item: DispatchStore.item("e14").status, pending: c.lentPending.length, agreed: [...document.querySelectorAll('#dlg [data-action="lent-view"]')].map((b) => b.innerText.trim()), waiting: [...document.querySelectorAll('#dlg [data-action="lent-agree"]')].length }; });
+check("42e: the Lent agreement form creates the loan, clears the pending entry, and the button flips to (agreed)", p42e.loan && p42e.item === "out-on-loan" && p42e.pending === 0 && p42e.agreed.includes("Lent agreement — Spare tire (loan) (agreed)") && p42e.waiting === 0, JSON.stringify(p42e));
+await page.evaluate(() => { document.querySelector('#dlg [data-action="lent-view"]').click(); });
+await sleep(250);
+const p42f = await page.evaluate(() => ({ body: document.querySelector("#dlg-body").innerText, form: !!document.querySelector("#loan-form") }));
+check("42f: the (agreed) button opens the agreement read-only — borrower, agreed, status, no form", /Lent Borrower/.test(p42f.body) && /Agreed/.test(p42f.body) && /Out on loan/.test(p42f.body) && !p42f.form, p42f.body.slice(0, 200));
+await page.click('#dlg [data-action="open-call"]'); await sleep(250);
+await page.evaluate(() => { DispatchStore.addEquipment("Test Lent Gear", "loan-only"); });
+await page.click('#dlg [data-action="equip-picker"]'); await sleep(250);
+await page.type("#eq-code", "EQ-801"); await sleep(200);
+await page.click('#equip-code-form button[name="via"][value="lend"]'); await sleep(300);
+await page.evaluate(() => { [...document.querySelectorAll('#dlg [data-action="lent-agree"]')].find((b) => b.innerText.includes("Test Lent Gear")).click(); });
+await sleep(250);
+await page.click('#dlg [data-action="lent-remove"]'); await sleep(300);
+const p42g = await page.evaluate(() => { const it = DispatchStore.state.equipment.find((e) => e.name === "Test Lent Gear"); return { pending: DispatchStore.call("c2").lentPending.includes(it.id), loans: DispatchStore.state.loans.filter((l) => l.itemId === it.id).length, btn: [...document.querySelectorAll('#dlg [data-action="lent-agree"]')].some((b) => b.innerText.includes("Test Lent Gear")), status: it.status }; });
+check("42g: Remove from call drops the pending item and makes no loan", !p42g.pending && p42g.loans === 0 && !p42g.btn && p42g.status === "in-stock", JSON.stringify(p42g));
+await page.click('#dlg [data-action="equip-picker"]'); await sleep(250);
+await page.type("#eq-code", "EQ-801"); await sleep(200);
+await page.click('#equip-code-form button[name="via"][value="lend"]'); await sleep(300);
+const p42h0 = await page.evaluate(() => DispatchStore.call("c2").lentPending.length);
+await page.evaluate(() => { document.querySelector('#close-form input[value="Corrected"]').checked = true; });
+await page.click('#close-form button[type="submit"]'); await sleep(400);
+const p42h = await page.evaluate(() => { const c = DispatchStore.call("c2"); const it = DispatchStore.state.equipment.find((e) => e.name === "Test Lent Gear"); return { status: c.status, pending: c.lentPending.length, loans: DispatchStore.state.loans.filter((l) => l.itemId === it.id).length, item: it.status }; });
+check("42h: closing a call drops its pending lent items — no loan is created", p42h0 === 1 && p42h.status === "closed" && p42h.pending === 0 && p42h.loans === 0 && p42h.item === "in-stock", JSON.stringify(p42h));
+await closeDlg();
+// The scan path: a scanned code lands in addEquipByCode with no
+// Add/Lend choice, so the item's kind routes it — a loan number
+// parks the item, a call number checks it out.
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
+await page.reload({ waitUntil: "networkidle0" }); await sleep(400);
+await setRole("u-disp"); await goTab("calls"); await openCard("INC-1042");
+await page.click('#dlg [data-action="equip-picker"]'); await sleep(250);
+await page.evaluate(() => { DispatchApp.addEquipByCode("c1", "EQ-602"); });
+await sleep(300);
+const p42i1 = await page.evaluate(() => ({ pending: DispatchStore.call("c1").lentPending, status: DispatchStore.item("e14").status }));
+await page.evaluate(() => { DispatchApp.addEquipByCode("c1", "EQ-101"); });
+await sleep(300);
+const p42i2 = await page.evaluate(() => ({ status: DispatchStore.item("e1").status, out: DispatchStore.call("c1").equipmentOut.includes("e1") }));
+check("42i: the scan code path routes by kind — a loan number parks the item, a call number checks it out", p42i1.pending.includes("e14") && p42i1.status === "in-stock" && p42i2.status === "out-on-call" && p42i2.out, JSON.stringify({ p42i1, p42i2 }));
+await closeDlg();
+await page.evaluate(() => { DispatchStore.resetToSeed(); });
 
 check("no page errors", errors.length === 0, errors.join(" | ").slice(0, 300));
 
